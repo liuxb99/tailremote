@@ -1,0 +1,71 @@
+# TailRemote Debian build CI (Agent D draft, landed by Agent A R7).
+# Fork-owned workflow (liuxb99/tailremote): verifies Debian 13 (trixie)
+# amd64 native build for PORTAL ON/OFF (X11 always ON per draft) + ctest.
+# Upstream ci-checks 'build-linux' (Arch) remains the upstream regression
+# path; this workflow is the Debian-native counterpart. Registration:
+# landed on default branch first, cherry-picked to dw/* topic branches,
+# dispatched manually with --ref. Build evidence only — real-session
+# runtime remains BLOCKED-EXTERNAL (see agents/d-debian REPORT-R9).
+# NOTE: PORTAL/X11 require D-line linux code (dw/debian-port topic, not
+# yet on this branch); until landed, both matrix legs build the vanilla
+# linux tree and the PORTAL distinction is vacuous (see REPORT-R7).
+name: debian-build
+
+on:
+  push:
+    branches: [dw, main]
+    paths:
+      - "linux/**"
+      - "tailrtc/**"
+      - "shared/**"
+      - "web/**"
+      - "debian/**"
+      - ".github/workflows/debian-build.yml"
+  pull_request:
+    branches: [dw, main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: debian13-portal-${{ matrix.portal }}
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:13
+    strategy:
+      fail-fast: false
+      matrix:
+        portal: ["ON", "OFF"]
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies (Debian 13)
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config python3 xvfb \
+            libwayland-dev wayland-protocols libssl-dev \
+            libpipewire-0.3-dev \
+            libx11-dev libxdamage-dev libxext-dev libxtst-dev libxrandr-dev \
+            libglib2.0-dev
+
+      - name: Configure (PORTAL=${{ matrix.portal }}, X11=ON)
+        run: >
+          cmake -S linux -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DTAILREMOTE_PORTAL=${{ matrix.portal }}
+          -DTAILREMOTE_X11=ON
+
+      - name: Build
+        run: cmake --build build -j "$(nproc)"
+
+      - name: Test (ctest; Xvfb wrapper self-skips if unavailable)
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tailremote-debian13-amd64-portal-${{ matrix.portal }}
+          path: build/tailremote
+          if-no-files-found: error
