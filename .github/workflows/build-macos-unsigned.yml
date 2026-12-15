@@ -1,0 +1,99 @@
+name: Build macOS (Unsigned, fork CI)
+
+# Fork-only (liuxb99/tailremote): compile + test macOS WITHOUT signing,
+# notarization, or any release publication. Exists because upstream only
+# builds macOS inside release.yml (release-signing gated). Manual dispatch
+# only; artifacts are unsigned CI leftovers, never for distribution.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-macos-unsigned:
+    name: Build macOS arm64 (unsigned)
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select newest stable Xcode
+        id: xcode
+        run: |
+          BEST=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -viE 'beta|rc' | sort -V | tail -n 1 || true)
+          if [[ -n "$BEST" && -d "$BEST/Contents/Developer" ]]; then
+            sudo xcode-select -s "$BEST/Contents/Developer"
+          fi
+          xcodebuild -version
+          swiftc --version
+          VER=$(xcodebuild -version | tr '\n' '-' | tr -cs 'A-Za-z0-9._-' '_')
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Mbed TLS (macOS arm64)
+        uses: actions/cache@v4
+        with:
+          path: tailrtc/.deps/mbedtls-min
+          key: mbedtls-macos-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.sh', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/apple_alt/**') }}
+
+      - name: Install esbuild and xz
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: brew install esbuild xz
+
+      - name: Build Mbed TLS (minimal)
+        run: ./tailrtc/scripts/build_mbedtls_min.sh
+
+      - name: Build TailRemote.app (release, unsigned)
+        run: ./macos/build.sh --release
+
+      - name: Smoke gate (ObjC metadata + headless launch)
+        run: |
+          BIN="macos/.build/TailRemote.app/Contents/MacOS/TailRemote"
+          test -x "$BIN"
+          LOG="${RUNNER_TEMP:-/tmp}/tailremote-smoke.log"
+          OBJC_META=$(otool -ov "$BIN")
+          for sym in HubWindow MainWindowController; do
+            if ! grep -q "$sym" <<<"$OBJC_META"; then
+              echo "::error::Missing ObjC metadata for ${sym} in ${BIN}."
+              exit 1
+            fi
+          done
+          "$BIN" --headless >"$LOG" 2>&1 &
+          PID=$!
+          trap 'kill -TERM "$PID" 2>/dev/null || true' EXIT
+          sleep 3
+          if ! kill -0 "$PID" 2>/dev/null; then
+            STATUS=0
+            wait "$PID" || STATUS=$?
+            cat "$LOG" || true
+            echo "::error::TailRemote exited prematurely during launch smoke test (status ${STATUS})."
+            exit 1
+          fi
+          kill -TERM "$PID"
+          wait "$PID" 2>/dev/null || true
+          trap - EXIT
+          echo "Unsigned macOS smoke gate passed (ObjC metadata + headless launch)."
+
+      - name: Run updater tests (HostHTTPServerTests/UpdaterMenuTests)
+        run: swift test --package-path macos --filter UpdaterMenuTests
+
+      - name: Package unsigned app artifact (CI only, do not distribute)
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent \
+            macos/.build/TailRemote.app \
+            "${RUNNER_TEMP}/TailRemote-unsigned-ci.zip"
+          ls -lh "${RUNNER_TEMP}/TailRemote-unsigned-ci.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-unsigned-ci
+          path: ${{ runner.temp }}/TailRemote-unsigned-ci.zip
+          if-no-files-found: error
