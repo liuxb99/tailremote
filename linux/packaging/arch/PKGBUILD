@@ -5,9 +5,10 @@ pkgdesc="Pure-C11 remote desktop host for Hyprland, Omarchy & Wayland over Tails
 arch=('x86_64' 'aarch64')
 url="https://github.com/LewisOrton/tailremote"
 license=('AGPL-3.0-only')
-depends=('wayland' 'libpipewire' 'wl-clipboard' 'curl' 'openssl')
-makedepends=('cmake' 'ninja' 'gcc' 'pkgconf' 'wayland-protocols' 'python' 'esbuild' 'nodejs')
+depends=('wayland' 'libpipewire' 'wl-clipboard' 'curl' 'openssl' 'glib2' 'libx11' 'libxdamage' 'libxext' 'libxtst' 'libxrandr')
+makedepends=('cmake' 'ninja' 'gcc' 'pkgconf' 'wayland-protocols' 'python' 'esbuild' 'nodejs' 'glib2' 'libx11' 'libxdamage' 'libxext' 'libxtst' 'libxrandr' 'libpipewire')
 optdepends=(
+    'pipewire: PipeWire audio loopback (audio silently disabled without it)'
     'hyprland: Wayland desktop capture and input integration'
     'libnotify: desktop notifications via notify-send'
     'waybar: Omarchy status bar module'
