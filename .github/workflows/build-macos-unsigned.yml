@@ -18,7 +18,7 @@ concurrency:
 jobs:
   build-macos-unsigned:
     name: Build macOS arm64 (unsigned)
-    runs-on: macos-26 # macos-14 config unsupported; macos-15 arm64 capacity-starved (run 49606094145)
+    runs-on: macos-15 # R7 single authorized retry (Lead); if not acquired again, stop and record capacity block
     timeout-minutes: 45
     steps:
       - name: Checkout repository
