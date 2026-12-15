@@ -117,11 +117,76 @@ static void test_remotedesktop(void) {
     CHECK(f.state == TR_RF_FAILED, "rd FAILED");
 }
 
+/* R6 helpers. Format ids here are synthetic stand-ins mapped by rank_fn. */
+static int test_rank(uint32_t fmt, void *ud) {
+    (void)ud;
+    switch (fmt) {
+    case 1001: return 0; /* BGRx-like best */
+    case 1002: return 1;
+    case 1003: return 2;
+    default: return 1000;
+    }
+}
+
+static void test_r6_helpers(void) {
+    /* resolve_node: arg wins, bound fallback, both-zero unusable (fail-closed) */
+    CHECK(tr_portal_resolve_node(7, 42) == 7, "resolve: arg wins");
+    CHECK(tr_portal_resolve_node(0, 42) == 42, "resolve: bound fallback");
+    CHECK(tr_portal_resolve_node(0, 0) == 0, "resolve: both zero -> unusable");
+
+    /* sanitize_sender_token */
+    char tok[128];
+    size_t n = tr_portal_sanitize_sender_token(":1.42", tok, sizeof(tok));
+    CHECK(n == 4 && strcmp(tok, "1_42") == 0, "sanitize :1.42 -> 1_42");
+    n = tr_portal_sanitize_sender_token(NULL, tok, sizeof(tok));
+    CHECK(strcmp(tok, "unknown") == 0 && n == 7, "sanitize NULL -> unknown");
+    n = tr_portal_sanitize_sender_token(":abcdef", tok, 4);
+    CHECK(n == 3 && strcmp(tok, "abc") == 0, "sanitize truncates to cap");
+
+    /* choose_offer: explicit LINEAR beats explicit tiled at same rank */
+    tr_portal_offer_t offers[] = {
+        { 1001, 0x0100000000000000LL, true },
+        { 1001, 0, true },
+        { 1002, 0, true },
+    };
+    size_t idx = 99;
+    CHECK(tr_portal_choose_offer(offers, 3, test_rank, NULL, &idx) && idx == 1,
+          "offer: LINEAR preferred at best rank");
+    /* unspecified-modifier offers rejected when explicit exists */
+    tr_portal_offer_t offers2[] = {
+        { 1001, 0, false },
+        { 1003, 5, true },
+    };
+    CHECK(tr_portal_choose_offer(offers2, 2, test_rank, NULL, &idx) && idx == 1,
+          "offer: unspecified rejected when explicit exists");
+    /* no explicit anywhere: unspecified still choosable (SHM-only path) */
+    tr_portal_offer_t offers3[] = {
+        { 1002, 0, false },
+        { 1001, 0, false },
+    };
+    CHECK(tr_portal_choose_offer(offers3, 2, test_rank, NULL, &idx) && idx == 1,
+          "offer: best rank when none explicit");
+    /* unsupported format only -> no choice */
+    tr_portal_offer_t offers4[] = { { 9999, 0, true } };
+    CHECK(!tr_portal_choose_offer(offers4, 1, test_rank, NULL, &idx),
+          "offer: unsupported format rejected");
+
+    /* frame_stride guards */
+    uint32_t stride = 0;
+    CHECK(tr_portal_frame_stride(1920, 1080, 1920 * 4 * 1080, &stride) && stride == 7680,
+          "stride: tight pack");
+    CHECK(tr_portal_frame_stride(1920, 1080, 7936 * 1080, &stride) && stride == 7936,
+          "stride: padded rows preserved");
+    CHECK(!tr_portal_frame_stride(1920, 1080, 1000, &stride), "stride: undersized chunk rejected");
+    CHECK(!tr_portal_frame_stride(0, 1080, 1000, &stride), "stride: zero width rejected");
+}
+
 int main(void) {
     test_screencast_happy();
     test_screencast_cancel();
     test_screencast_errors();
     test_remotedesktop();
+    test_r6_helpers();
     if (g_fail) { printf("FAIL test_portal_fsm (%d failures)\n", g_fail); return 1; }
     printf("PASS test_portal_fsm (mock portal responses, screencast+remotedesktop FSM)\n");
     return 0;

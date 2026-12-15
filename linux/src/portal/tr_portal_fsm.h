@@ -7,6 +7,7 @@
  * (tests/test_portal_fsm.c). Runtime on real GNOME/KDE: BLOCKED (R3).
  */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -93,6 +94,40 @@ typedef enum {
     TR_RA_ABORT,
 } tr_portal_raction_t;
 tr_portal_raction_t tr_portal_rfsm_handle(tr_portal_rfsm_t *fsm, const tr_portal_event_t_in *ev);
+
+/* ---------- R6: pure helpers (unit-tested, no transport deps) ---------- */
+
+/* Resolve effective screencast node_id for a RemoteDesktop Notify call:
+ * explicit per-call arg wins, else bound node; 0 = unusable (fail-closed). */
+uint32_t tr_portal_resolve_node(uint32_t arg_node, uint32_t bound_node);
+
+/* Sanitize a D-Bus unique name (":1.42") into a portal sender token ("1_42")
+ * for building Request object paths. Returns length written (excluding NUL). */
+size_t tr_portal_sanitize_sender_token(const char *unique_name, char *out, size_t cap);
+
+/* One EnumFormat offer candidate parsed from a SPA Format pod. */
+typedef struct {
+    uint32_t format_id;    /* spa_video_format enum value */
+    int64_t modifier;      /* DRM modifier; valid only when has_modifier */
+    bool has_modifier;     /* false = pod carried no modifier prop/choice */
+} tr_portal_offer_t;
+
+/* Choose an offer: prefer format rank (BGRx>BGRA>RGBx>RGBA by caller rank fn
+ * order via format_rank_cb), then explicit LINEAR modifier (0), then any
+ * explicit modifier. Offers WITHOUT any modifier prop are rejected when at
+ * least one explicit-modifier offer exists; caller-provided rank callback
+ * maps format_id -> rank (lower better, >=100 = unsupported).
+ * Returns true and sets *chosen_idx when a usable offer exists. */
+typedef int (*tr_portal_format_rank_fn)(uint32_t format_id, void *ud);
+bool tr_portal_choose_offer(const tr_portal_offer_t *offers, size_t n,
+                            tr_portal_format_rank_fn rank_fn, void *rank_ud,
+                            size_t *chosen_idx);
+
+/* Per-plane stride for negotiated 4bpp single-plane frames:
+ * stride = chunk_size/height when divisible and >= width*4, else width*4;
+ * fails (false) when chunk_size < stride_min*height or args invalid. */
+bool tr_portal_frame_stride(uint32_t width, uint32_t height, uint32_t chunk_size,
+                            uint32_t *stride_out);
 
 #ifdef __cplusplus
 }

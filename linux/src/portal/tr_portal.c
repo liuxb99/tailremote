@@ -53,6 +53,10 @@ typedef struct tr_portal_cap {
     /* negotiated format (written in param_changed, read in process) */
     atomic_int fmt_spa;
     int width, height;
+    _Atomic uint32_t node_id_atomic;   /* R6: host-readable bound node (0 = unbound) */
+    int64_t cur_modifier;              /* pw-loop thread only */
+    bool modifier_unspecified;         /* pw-loop thread only: no modifier negotiated */
+    bool logged_dmabuf_drop;           /* pw-loop thread only */
 } tr_portal_cap_t;
 
 /* ---------------- D-Bus helpers ---------------- */
@@ -90,12 +94,43 @@ static void on_portal_response(GDBusConnection *conn, const gchar *sender,
 }
 
 static char *build_request_path(GDBusConnection *conn, const char *handle_token) {
-    const char *uniq = g_dbus_connection_get_unique_name(conn);
     char sender_token[128];
-    snprintf(sender_token, sizeof(sender_token), "%s", uniq ? uniq : "unknown");
-    if (sender_token[0] == ':') memmove(sender_token, sender_token + 1, strlen(sender_token));
-    for (char *p = sender_token; *p; p++) if (*p == '.') *p = '_';
+    tr_portal_sanitize_sender_token(g_dbus_connection_get_unique_name(conn),
+                                    sender_token, sizeof(sender_token));
     return g_strdup_printf("/org/freedesktop/portal/desktop/request/%s/%s", sender_token, handle_token);
+}
+
+/* ReadVersion (R6): query interface "version" property via Properties.Get.
+ * Missing/unreadable version is a PROTOCOL ERROR (logged, fail-closed). */
+bool tr_portal_read_iface_version(GDBusConnection *conn, const char *iface, uint32_t *ver_out) {
+    GError *err = NULL;
+    GVariant *reply = g_dbus_connection_call_sync(
+        conn, TR_PORTAL_BUS_NAME, TR_PORTAL_OBJECT_PATH,
+        "org.freedesktop.DBus.Properties", "Get",
+        g_variant_new("(ss)", iface, "version"), g_variant_type_new("(v)"),
+        G_DBUS_CALL_FLAGS_NONE, 10000, NULL, &err);
+    if (!reply) {
+        fprintf(stderr, "[portal] PROTOCOL ERROR: cannot read %s version property: %s\n",
+                iface, err ? err->message : "unknown error");
+        if (err) g_error_free(err);
+        return false;
+    }
+    uint32_t ver = 0;
+    GVariant *inner = NULL;
+    if (g_variant_is_of_type(reply, G_VARIANT_TYPE("(v)"))) {
+        g_variant_get(reply, "(@v)", &inner);
+    }
+    if (inner && g_variant_is_of_type(inner, G_VARIANT_TYPE("u"))) {
+        g_variant_get(inner, "u", &ver);
+    }
+    if (inner) g_variant_unref(inner);
+    g_variant_unref(reply);
+    if (ver == 0) {
+        fprintf(stderr, "[portal] PROTOCOL ERROR: %s version property missing/zero (ReadVersion failed)\n", iface);
+        return false;
+    }
+    if (ver_out) *ver_out = ver;
+    return true;
 }
 
 static char *make_handle_token(void) {
@@ -232,39 +267,127 @@ static bool fmt_is_preferred(enum spa_video_format f, int *rank) {
 
 /* Decide a format from an EnumFormat pod (Id or Choice-of-Id/MediaSubtype).
  * Prototype scope: handles plain Id and Choice pods of Ids; else no choice. */
-static bool enum_choose_format(const struct spa_pod *pod, enum spa_video_format *out) {
-    const struct spa_pod_prop *prop = spa_pod_find_prop(pod, NULL, SPA_FORMAT_VIDEO_format);
-    if (!prop) return false;
-    const struct spa_pod *val = &prop->value;
-    int best_rank = 100;
-    enum spa_video_format best = SPA_VIDEO_FORMAT_UNKNOWN;
+static size_t collect_pod_ids(const struct spa_pod *val, uint32_t *out, size_t cap) {
+    if (!val) return 0;
     if (val->type == SPA_TYPE_Id) {
-        uint32_t idv = 0;
-        if (spa_pod_get_id(val, &idv) == 0) {
-            int rank = 100;
-            enum spa_video_format f = (enum spa_video_format)idv;
-            if (fmt_is_preferred(f, &rank)) { best = f; best_rank = rank; }
-        }
-    } else {
-        /* Choice (or Array) of Ids: first value + count via spa_pod_get_values */
-        uint32_t n_vals = 0;
-        uint32_t choice = 0;
-        const struct spa_pod *cur = spa_pod_get_values(val, &n_vals, &choice);
-        for (uint32_t i = 0; cur && i < n_vals; i++) {
-            if (cur->type == SPA_TYPE_Id) {
-                uint32_t idv = 0;
-                if (spa_pod_get_id(cur, &idv) == 0) {
-                    int rank = 100;
-                    enum spa_video_format f = (enum spa_video_format)idv;
-                    if (fmt_is_preferred(f, &rank) && rank < best_rank) { best = f; best_rank = rank; }
-                }
-            }
-            cur = (const struct spa_pod *)spa_pod_next(cur);
-        }
-        (void)choice;
+        uint32_t v = 0;
+        if (spa_pod_get_id(val, &v) == 0 && cap > 0) { out[0] = v; return 1; }
+        return 0;
     }
-    if (best == SPA_VIDEO_FORMAT_UNKNOWN) return false;
-    *out = best;
+    uint32_t n_vals = 0, choice = 0;
+    const struct spa_pod *cur = spa_pod_get_values(val, &n_vals, &choice);
+    (void)choice;
+    size_t got = 0;
+    for (uint32_t i = 0; cur && i < n_vals && got < cap; i++) {
+        if (cur->type == SPA_TYPE_Id) {
+            uint32_t v = 0;
+            if (spa_pod_get_id(cur, &v) == 0) out[got++] = v;
+        }
+        cur = (const struct spa_pod *)spa_pod_next(cur);
+    }
+    return got;
+}
+
+static size_t collect_pod_longs(const struct spa_pod *val, int64_t *out, size_t cap) {
+    if (!val) return 0;
+    if (val->type == SPA_TYPE_Long) {
+        int64_t v = 0;
+        if (spa_pod_get_long(val, &v) == 0 && cap > 0) { out[0] = v; return 1; }
+        return 0;
+    }
+    if (val->type == SPA_TYPE_Int) {
+        int32_t v = 0;
+        if (spa_pod_get_int(val, &v) == 0 && cap > 0) { out[0] = v; return 1; }
+        return 0;
+    }
+    uint32_t n_vals = 0, choice = 0;
+    const struct spa_pod *cur = spa_pod_get_values(val, &n_vals, &choice);
+    (void)choice;
+    size_t got = 0;
+    for (uint32_t i = 0; cur && i < n_vals && got < cap; i++) {
+        if (cur->type == SPA_TYPE_Long) {
+            int64_t v = 0;
+            if (spa_pod_get_long(cur, &v) == 0) out[got++] = v;
+        } else if (cur->type == SPA_TYPE_Int) {
+            int32_t v = 0;
+            if (spa_pod_get_int(cur, &v) == 0) out[got++] = v;
+        }
+        cur = (const struct spa_pod *)spa_pod_next(cur);
+    }
+    return got;
+}
+
+static int spa_format_rank_cb(uint32_t format_id, void *ud) {
+    (void)ud;
+    int rank = 1000;
+    return fmt_is_preferred((enum spa_video_format)format_id, &rank) ? rank : 1000;
+}
+
+/* R6: parse EnumFormat offers (formats x modifiers), log the full modifier
+ * list, choose via pure helper, and record the negotiated modifier state.
+ * Modifier-unspecified offers are usable only when no explicit-modifier
+ * offer exists (SHM-only path); DMA-BUF frames are then rejected in process. */
+static bool enum_negotiate_format(tr_portal_cap_t *cap, const struct spa_pod *pod,
+                                  struct spa_video_info_raw *want_out) {
+    const struct spa_pod_prop *fprop = spa_pod_find_prop(pod, NULL, SPA_FORMAT_VIDEO_format);
+    if (!fprop) return false;
+    uint32_t fmts[16];
+    size_t nfmts = collect_pod_ids(&fprop->value, fmts, 16);
+    if (nfmts == 0) return false;
+    const struct spa_pod_prop *mprop = spa_pod_find_prop(pod, NULL, SPA_FORMAT_VIDEO_modifier);
+    int64_t mods[16];
+    size_t nmods = 0;
+    bool has_mod_prop = (mprop != NULL);
+    if (has_mod_prop) nmods = collect_pod_longs(&mprop->value, mods, 16);
+
+    tr_portal_offer_t offers[64];
+    size_t noff = 0;
+    for (size_t i = 0; i < nfmts; i++) {
+        if (has_mod_prop && nmods > 0) {
+            for (size_t j = 0; j < nmods && noff < 64; j++) {
+                offers[noff].format_id = fmts[i];
+                offers[noff].modifier = mods[j];
+                offers[noff].has_modifier = true;
+                noff++;
+            }
+        } else if (noff < 64) {
+            offers[noff].format_id = fmts[i];
+            offers[noff].modifier = 0;
+            offers[noff].has_modifier = false;
+            noff++;
+        }
+    }
+    fprintf(stderr, "[portal] EnumFormat offers=%zu (modifiers:", noff);
+    if (has_mod_prop) {
+        for (size_t j = 0; j < nmods; j++) fprintf(stderr, " 0x%llx", (unsigned long long)mods[j]);
+    } else {
+        fprintf(stderr, " <none: modifier unspecified>");
+    }
+    fprintf(stderr, " )\n");
+
+    size_t chosen_idx = 0;
+    if (!tr_portal_choose_offer(offers, noff, spa_format_rank_cb, NULL, &chosen_idx)) {
+        fprintf(stderr, "[portal] PROTOCOL: no acceptable EnumFormat offer "
+                        "(formats unsupported or modifier policy unsatisfiable)\n");
+        return false;
+    }
+    const tr_portal_offer_t *ch = &offers[chosen_idx];
+    cap->cur_modifier = ch->modifier;
+    cap->modifier_unspecified = !ch->has_modifier;
+    fprintf(stderr, "[portal] EnumFormat chosen fmt=%u modifier=0x%llx explicit=%d\n",
+            ch->format_id, (unsigned long long)ch->modifier, ch->has_modifier ? 1 : 0);
+    if (want_out) {
+        memset(want_out, 0, sizeof(*want_out));
+        want_out->format = (enum spa_video_format)ch->format_id;
+        want_out->size.width = (uint32_t)(cap->width > 0 ? cap->width : 1920);
+        want_out->size.height = (uint32_t)(cap->height > 0 ? cap->height : 1080);
+        want_out->framerate.num = (uint32_t)(cap->target_fps > 0 ? cap->target_fps : 60);
+        want_out->framerate.denom = 1;
+        if (ch->has_modifier) {
+            want_out->flags = SPA_VIDEO_FLAG_MODIFIER;
+            want_out->modifier = (uint64_t)ch->modifier;
+        }
+    }
     return true;
 }
 
@@ -272,19 +395,11 @@ static void on_param_changed(void *data, uint32_t id, const struct spa_pod *para
     tr_portal_cap_t *cap = (tr_portal_cap_t *)data;
     if (!param) return;
     if (id == SPA_PARAM_EnumFormat) {
-        enum spa_video_format chosen;
-        if (!enum_choose_format(param, &chosen)) return;
-        /* Build Format pod: chosen format + Start size + target fps */
+        struct spa_video_info_raw want;
+        if (!enum_negotiate_format(cap, param, &want)) return;
         char buf[1024];
         struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof(buf));
-        struct spa_video_info_raw info;
-        memset(&info, 0, sizeof(info));
-        info.format = chosen;
-        info.size.width = (uint32_t)(cap->width > 0 ? cap->width : 1920);
-        info.size.height = (uint32_t)(cap->height > 0 ? cap->height : 1080);
-        info.framerate.num = (uint32_t)(cap->target_fps > 0 ? cap->target_fps : 60);
-        info.framerate.denom = 1;
-        const struct spa_pod *pod = spa_format_video_raw_build(&b, SPA_PARAM_Format, &info);
+        const struct spa_pod *pod = spa_format_video_raw_build(&b, SPA_PARAM_Format, &want);
         if (pod) pw_stream_set_param(cap->stream, SPA_PARAM_Format, pod);
     } else if (id == SPA_PARAM_Format) {
         struct spa_video_info_raw info;
@@ -292,6 +407,10 @@ static void on_param_changed(void *data, uint32_t id, const struct spa_pod *para
             atomic_store(&cap->fmt_spa, (int)info.format);
             cap->width = (int)info.size.width;
             cap->height = (int)info.size.height;
+            if (info.flags & SPA_VIDEO_FLAG_MODIFIER) {
+                cap->cur_modifier = (int64_t)info.modifier;
+                cap->modifier_unspecified = false;
+            }
         }
     }
 }
@@ -311,21 +430,31 @@ static void on_process(void *data) {
         enum spa_video_format fmt = (enum spa_video_format)atomic_load(&cap->fmt_spa);
         uint32_t drm = spa_fmt_to_drm(fmt);
         bool settle = atomic_exchange(&cap->settle_req, false);
-        if (chunk && chunk->size > 0 && drm != 0) {
+        uint32_t stride = 0;
+        if (chunk && chunk->size > 0 && drm != 0 &&
+            tr_portal_frame_stride((uint32_t)cap->width, (uint32_t)cap->height,
+                                   chunk->size, &stride)) {
             tr_frame_t f;
             memset(&f, 0, sizeof(f));
             f.width = (uint32_t)cap->width;
             f.height = (uint32_t)cap->height;
-            f.stride = (uint32_t)cap->width * 4U; /* 4bpp formats negotiated (prototype) */
+            f.stride = stride; /* per-plane guarded (R6): chunk/height or w*4 */
             f.drm_format = drm;
-            f.drm_modifier = 0;
+            f.drm_modifier = (uint64_t)cap->cur_modifier;
             f.pts_us = (int64_t)mono_us();
             f.is_settle = settle;
             f.y_invert = false;
             void *mapped = NULL;
             if (d->type == SPA_DATA_DmaBuf) {
-                /* DMA-BUF: fd valid during callback (same contract as screencopy).
-                 * Modifier/plane detail: prototype limitation, see REPORT-R3. */
+                /* R6 fail-closed: negotiated modifier unspecified -> DMA-BUF
+                 * frames are dropped (unknown tiling cannot be imported). */
+                if (cap->modifier_unspecified) {
+                    if (!cap->logged_dmabuf_drop) {
+                        cap->logged_dmabuf_drop = true;
+                        fprintf(stderr, "[portal] DROP dmabuf frame: modifier unspecified in negotiation (SHM required)\n");
+                    }
+                    goto queue;
+                }
                 f.is_dmabuf = true;
                 f.dmabuf_fd = (int)d->fd;
                 f.shm_data = NULL;
@@ -499,6 +628,7 @@ static bool do_start(tr_portal_cap_t *cap) {
     pthread_mutex_lock(&cap->fsm_mu);
     cap->width = cap->fsm.width;
     cap->height = cap->fsm.height;
+    atomic_store(&cap->node_id_atomic, cap->fsm.node_id);
     pthread_mutex_unlock(&cap->fsm_mu);
     return cap->fsm.state == TR_PF_STARTED;
 }
@@ -587,6 +717,15 @@ static void *portal_thread_main(void *arg) {
         portal_fail_event(cap, TR_PE_DBUS_ERROR, 2);
         return NULL;
     }
+    {
+        uint32_t sc_ver = 0;
+        if (!tr_portal_read_iface_version(cap->conn, TR_PORTAL_SCREENCAST, &sc_ver) || sc_ver < 2) {
+            fprintf(stderr, "[portal] PROTOCOL ERROR: ScreenCast version=%u (<2 required for streams shape)\n", sc_ver);
+            portal_fail_event(cap, TR_PE_DBUS_ERROR, 2);
+            goto done;
+        }
+        fprintf(stderr, "[portal] ScreenCast version=%u (ReadVersion ok)\n", sc_ver);
+    }
     if (!do_create_session(cap) || atomic_load(&cap->stop_req)) goto done;
     if (!do_select_sources(cap) || atomic_load(&cap->stop_req)) goto done;
     if (!do_start(cap) || atomic_load(&cap->stop_req)) goto done;
@@ -637,6 +776,7 @@ void *tr_portal_capture_create_impl(const char *display_hint, int target_fps,
     atomic_init(&cap->settle_req, false);
     atomic_init(&cap->pw_first_frame, false);
     atomic_init(&cap->fmt_spa, (int)SPA_VIDEO_FORMAT_UNKNOWN);
+    atomic_init(&cap->node_id_atomic, 0);
     cap->pw_fd = -1;
     return cap;
 }
@@ -680,7 +820,7 @@ void tr_portal_capture_request_settle_impl(void *impl) {
 
 uint32_t tr_portal_capture_node_id(const void *impl) {
     const tr_portal_cap_t *cap = (const tr_portal_cap_t *)impl;
-    return cap ? cap->fsm.node_id : 0;
+    return cap ? atomic_load(&cap->node_id_atomic) : 0;
 }
 
 const char *tr_portal_capture_restore_token(const void *impl) {

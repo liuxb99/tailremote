@@ -598,3 +598,11 @@ void tr_capture_destroy(tr_capture_t *cap) {
     pthread_mutex_destroy(&cap->mb_mu);
     free(cap);
 }
+
+uint32_t tr_capture_portal_node(tr_capture_t *cap) {
+    if (!cap) return 0;
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (cap->portal_impl) return tr_portal_capture_node_id(cap->portal_impl);
+#endif
+    return 0;
+}

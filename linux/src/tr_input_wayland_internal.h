@@ -119,4 +119,5 @@ void tr_portal_input_mouse_button(void *impl, uint32_t button_index, bool down, 
 void tr_portal_input_mouse_wheel(void *impl, double dx, double dy, uint32_t stream_node_id);
 void tr_portal_input_key(void *impl, uint32_t evdev_keycode, bool down);
 void tr_portal_input_release_all(void *impl);
+void tr_portal_input_set_node_id(void *impl, uint32_t node_id);
 #endif

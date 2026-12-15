@@ -28,7 +28,8 @@ typedef struct tr_portal_input {
     GDBusConnection *conn;
     char session_handle[256];
     char screencast_session[256]; /* optional, for future node mapping */
-    uint32_t stream_node_id;      /* 0 until host wiring lands */
+    _Atomic uint32_t stream_node_id; /* bound screencast node (R6); 0 = unbound -> fail-closed */
+    bool logged_no_node;
     tr_portal_rfsm_t fsm;
     pthread_mutex_t mu;
     uint32_t held_buttons;        /* DOM index bitmask */
@@ -161,22 +162,24 @@ static bool rin_do_create(tr_portal_input_t *in) {
 }
 
 static bool rin_call_simple(tr_portal_input_t *in, const char *method, GVariant *params,
-                            tr_portal_event_t ok_event) {
-    char *token = rin_token();
-    char *rpath = rin_request_path(in->conn, token);
-    /* append handle_token option: caller params already built without it in v1;
-     * prototype keeps dicts minimal (handle_token omitted for these two calls
-     * would break real portal — flagged VERIFY; see REPORT-R3). */
-    (void)token; (void)rpath;
+                            const char *handle_token, tr_portal_event_t ok_event) {
+    /* R6: caller MUST embed handle_token (same token) in options dict;
+     * subscription path is derived from it. Missing token = protocol error. */
+    if (!handle_token || !handle_token[0]) {
+        fprintf(stderr, "[portal-input] PROTOCOL ERROR: %s called without handle_token\n", method);
+        tr_portal_raction_t a;
+        return rin_feed(in, TR_PE_RESPONSE_ERROR, 2, NULL, &a);
+    }
+    char *rpath = rin_request_path(in->conn, handle_token);
     uint32_t code = 2;
     GVariant *results = NULL;
-    /* Rebuild request path from a fresh token embedded by caller is complex;
-     * for prototype compile path we reuse rin_call_wait with a new token path
-     * only when caller supplied handle_token — see rin_do_start/select below. */
     bool ok = rin_call_wait(in, method, params, rpath, &code, &results);
-    g_free(token); g_free(rpath);
+    g_free(rpath);
     if (results) g_variant_unref(results);
-    if (!ok) { tr_portal_raction_t a; return rin_feed(in, TR_PE_DBUS_ERROR, 2, NULL, &a); }
+    if (!ok) {
+        fprintf(stderr, "[portal-input] PROTOCOL ERROR: no Response for %s within consent window (handle_token mismatch or portal drop)\n", method);
+        tr_portal_raction_t a; return rin_feed(in, TR_PE_DBUS_ERROR, 2, NULL, &a);
+    }
     if (code == 1) { tr_portal_raction_t a; return rin_feed(in, TR_PE_RESPONSE_CANCEL, 1, NULL, &a); }
     if (code != 0) { tr_portal_raction_t a; return rin_feed(in, TR_PE_RESPONSE_ERROR, code, NULL, &a); }
     tr_portal_raction_t a;
@@ -184,22 +187,42 @@ static bool rin_call_simple(tr_portal_input_t *in, const char *method, GVariant 
 }
 
 static bool rin_do_select_devices(tr_portal_input_t *in) {
+    char *token = rin_token();
     GVariantBuilder opt;
     g_variant_builder_init(&opt, G_VARIANT_TYPE("a{sv}"));
     /* device types: 1=keyboard, 2=pointer, 4=touch */
     g_variant_builder_add(&opt, "{sv}", "available_device_types", g_variant_new_uint32(1u | 2u));
+    g_variant_builder_add(&opt, "{sv}", "handle_token", g_variant_new_string(token));
     GVariant *params = g_variant_new("(oa{sv})", in->session_handle, &opt);
     g_variant_builder_clear(&opt);
-    bool r = rin_call_simple(in, "SelectDevices", params, TR_PE_SELECT_OK);
+    bool r = rin_call_simple(in, "SelectDevices", params, token, TR_PE_SELECT_OK);
     g_variant_unref(params);
+    g_free(token);
     return r;
 }
 
 static bool rin_do_start(tr_portal_input_t *in) {
-    GVariant *params = g_variant_new("(oosa{sv})", in->session_handle, "", rin_empty_dict());
-    bool r = rin_call_simple(in, "Start", params, TR_PE_START_OK);
+    char *token = rin_token();
+    GVariantBuilder opt;
+    g_variant_builder_init(&opt, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&opt, "{sv}", "handle_token", g_variant_new_string(token));
+    GVariant *params = g_variant_new("(oosa{sv})", in->session_handle, "", &opt);
+    g_variant_builder_clear(&opt);
+    bool r = rin_call_simple(in, "Start", params, token, TR_PE_START_OK);
     g_variant_unref(params);
+    g_free(token);
     return r;
+}
+
+static void rin_fail_closed_no_node(tr_portal_input_t *in) {
+    if (!in->logged_no_node) {
+        in->logged_no_node = true;
+        fprintf(stderr, "[portal-input] FAIL-CLOSED: no screencast node_id bound; Notify dropped (bind via host capture session)\n");
+    }
+}
+
+static uint32_t rin_bound_node(tr_portal_input_t *in) {
+    return atomic_load(&in->stream_node_id);
 }
 
 static void rin_notify(tr_portal_input_t *in, const char *method, GVariant *params) {
@@ -213,6 +236,7 @@ void *tr_portal_input_create_impl(const char *screencast_session_handle) {
     tr_portal_input_t *in = (tr_portal_input_t *)calloc(1, sizeof(*in));
     if (!in) return NULL;
     pthread_mutex_init(&in->mu, NULL);
+    atomic_init(&in->stream_node_id, 0);
     tr_portal_rfsm_init(&in->fsm);
     if (screencast_session_handle) {
         snprintf(in->screencast_session, sizeof(in->screencast_session), "%s", screencast_session_handle);
@@ -224,6 +248,15 @@ void *tr_portal_input_create_impl(const char *screencast_session_handle) {
         if (err) g_error_free(err);
         tr_portal_input_destroy_impl(in);
         return NULL;
+    }
+    {
+        uint32_t rd_ver = 0;
+        if (!tr_portal_read_iface_version(in->conn, TR_PORTAL_REMOTE_DESK, &rd_ver) || rd_ver < 1) {
+            fprintf(stderr, "[portal-input] PROTOCOL ERROR: RemoteDesktop version=%u (<1 required)\n", rd_ver);
+            tr_portal_input_destroy_impl(in);
+            return NULL;
+        }
+        fprintf(stderr, "[portal-input] RemoteDesktop version=%u (ReadVersion ok)\n", rd_ver);
     }
     if (!rin_do_create(in) || !rin_do_select_devices(in) || !rin_do_start(in)) {
         fprintf(stderr, "[portal-input] RemoteDesktop session establishment failed (state=%d)\n", (int)in->fsm.state);
@@ -256,7 +289,8 @@ void tr_portal_input_mouse_move(void *impl, double norm_x, double norm_y, uint32
     if (!in || !in->conn || !in->session_handle[0]) return;
     if (!(norm_x >= 0.0 && norm_x <= 1.0)) norm_x = 0.0;
     if (!(norm_y >= 0.0 && norm_y <= 1.0)) norm_y = 0.0;
-    uint32_t node = stream_node_id ? stream_node_id : in->stream_node_id;
+    uint32_t node = tr_portal_resolve_node(stream_node_id, rin_bound_node(in));
+    if (node == 0) { rin_fail_closed_no_node(in); return; }
     GVariant *params = g_variant_new("(o@a{sv}udd)", in->session_handle, rin_empty_dict(), node, norm_x, norm_y);
     rin_notify(in, "NotifyPointerMotionAbsolute", params);
 }
@@ -265,9 +299,10 @@ void tr_portal_input_mouse_button(void *impl, uint32_t button_index, bool down, 
     tr_portal_input_t *in = (tr_portal_input_t *)impl;
     if (!in || !in->conn || !in->session_handle[0] || button_index > 4u) return;
     static const uint32_t k_btn[5] = { 1, 2, 3, 8, 9 }; /* DOM idx -> portal button (evdev BTN_*: L/M/R/SIDE/EXTRA map 0x110..) */
-    uint32_t node = stream_node_id ? stream_node_id : in->stream_node_id;
+    uint32_t node = tr_portal_resolve_node(stream_node_id, rin_bound_node(in));
     if (down) in->held_buttons |= (1u << button_index);
     else in->held_buttons &= ~(1u << button_index);
+    if (node == 0) { rin_fail_closed_no_node(in); return; }
     GVariant *params = g_variant_new("(o@a{sv}uuu)", in->session_handle, rin_empty_dict(), node,
                                      k_btn[button_index], down ? 1u : 0u);
     rin_notify(in, "NotifyPointerButton", params);
@@ -276,7 +311,8 @@ void tr_portal_input_mouse_button(void *impl, uint32_t button_index, bool down, 
 void tr_portal_input_mouse_wheel(void *impl, double dx, double dy, uint32_t stream_node_id) {
     tr_portal_input_t *in = (tr_portal_input_t *)impl;
     if (!in || !in->conn || !in->session_handle[0]) return;
-    uint32_t node = stream_node_id ? stream_node_id : in->stream_node_id;
+    uint32_t node = tr_portal_resolve_node(stream_node_id, rin_bound_node(in));
+    if (node == 0) { rin_fail_closed_no_node(in); return; }
     GVariant *params = g_variant_new("(o@a{sv}udd)", in->session_handle, rin_empty_dict(), node, dx, dy);
     rin_notify(in, "NotifyPointerAxis", params);
 }
@@ -285,8 +321,10 @@ void tr_portal_input_key(void *impl, uint32_t evdev_keycode, bool down) {
     tr_portal_input_t *in = (tr_portal_input_t *)impl;
     if (!in || !in->conn || !in->session_handle[0] || evdev_keycode == 0 || evdev_keycode >= 256u) return;
     in->pressed_evdev[evdev_keycode] = down;
+    uint32_t node = rin_bound_node(in);
+    if (node == 0) { rin_fail_closed_no_node(in); return; }
     GVariant *params = g_variant_new("(o@a{sv}uuu)", in->session_handle, rin_empty_dict(),
-                                     in->stream_node_id, evdev_keycode, down ? 1u : 0u);
+                                     node, evdev_keycode, down ? 1u : 0u);
     rin_notify(in, "NotifyKeyboardKeycode", params);
 }
 
@@ -294,9 +332,18 @@ void tr_portal_input_release_all(void *impl) {
     tr_portal_input_t *in = (tr_portal_input_t *)impl;
     if (!in || !in->conn) return;
     for (uint32_t i = 0; i <= 4u; i++) {
-        if (in->held_buttons & (1u << i)) tr_portal_input_mouse_button(in, i, false, in->stream_node_id);
+        if (in->held_buttons & (1u << i)) tr_portal_input_mouse_button(in, i, false, rin_bound_node(in));
     }
     for (uint32_t k = 1; k < 256u; k++) {
         if (in->pressed_evdev[k]) tr_portal_input_key(in, k, false);
+    }
+}
+
+void tr_portal_input_set_node_id(void *impl, uint32_t node_id) {
+    tr_portal_input_t *in = (tr_portal_input_t *)impl;
+    if (!in) return;
+    atomic_store(&in->stream_node_id, node_id);
+    if (node_id != 0) {
+        fprintf(stderr, "[portal-input] bound screencast node_id=%u\n", node_id);
     }
 }

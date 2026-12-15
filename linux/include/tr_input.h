@@ -52,6 +52,11 @@ void tr_input_release_all(tr_input_t *in);
 /* Keep Hyprland / hypridle awake while a viewer session is active. */
 void tr_input_set_idle_inhibit(tr_input_t *in, bool active);
 
+/* Portal backend (R6): bind the ScreenCast stream node_id that
+ * RemoteDesktop Notify calls must target. No-op (and node ignored)
+ * for Wayland/X11 backends; missing/0 node fails closed in portal impl. */
+void tr_input_bind_portal_node(tr_input_t *in, uint32_t stream_node_id);
+
 /* Rich clipboard via ext-data-control-v1 / zwlr-data-control-v1. Caller frees *data_out. */
 int tr_clipboard_read(char *mime_out, size_t mime_cap, uint8_t **data_out, size_t *len_out);
 int tr_clipboard_write(const char *mime, const uint8_t *data, size_t len);

@@ -186,4 +186,5 @@ int tr_portal_capture_start_impl(void *impl);
 void tr_portal_capture_stop_impl(void *impl);
 void tr_portal_capture_destroy_impl(void *impl);
 void tr_portal_capture_request_settle_impl(void *impl);
+uint32_t tr_portal_capture_node_id(const void *impl);
 #endif

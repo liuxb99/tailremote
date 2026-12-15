@@ -72,6 +72,7 @@ typedef struct tr_session {
     uint32_t frame_height;
     uint32_t target_bitrate_bps;
     char backend[64];
+    uint32_t portal_node_bound; /* R6: last bound portal node_id (0=unbound) */
     char last_error[128];
     int64_t first_video_pts_us;
     int64_t first_audio_pts_us;

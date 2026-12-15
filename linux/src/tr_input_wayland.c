@@ -714,3 +714,12 @@ void tr_input_set_idle_inhibit(tr_input_t *in, bool active) {
     }
     pthread_mutex_unlock(&in->lock);
 }
+
+void tr_input_bind_portal_node(tr_input_t *in, uint32_t stream_node_id) {
+    if (!in || stream_node_id == 0) return;
+#ifdef TAILREMOTE_HAS_PORTAL
+    pthread_mutex_lock(&in->lock);
+    if (in->portal_impl) tr_portal_input_set_node_id(in->portal_impl, stream_node_id);
+    pthread_mutex_unlock(&in->lock);
+#endif
+}

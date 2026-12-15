@@ -109,3 +109,78 @@ tr_portal_raction_t tr_portal_rfsm_handle(tr_portal_rfsm_t *fsm, const tr_portal
         return rfail(fsm, false);
     }
 }
+
+/* ---------- R6 pure helpers ---------- */
+
+uint32_t tr_portal_resolve_node(uint32_t arg_node, uint32_t bound_node) {
+    if (arg_node != 0) return arg_node;
+    return bound_node;
+}
+
+size_t tr_portal_sanitize_sender_token(const char *unique_name, char *out, size_t cap) {
+    if (!out || cap == 0) return 0;
+    const char *src = unique_name ? unique_name : "";
+    size_t n = 0;
+    bool first = true;
+    for (size_t i = 0; src[i] != '\0'; i++) {
+        char c = src[i];
+        if (first && c == ':') { first = false; continue; }
+        first = false;
+        if (c == '.') c = '_';
+        if (n + 1 >= cap) break;
+        out[n++] = c;
+    }
+    out[n] = '\0';
+    if (n == 0) {
+        const char *fb = "unknown";
+        size_t m = strlen(fb);
+        if (m >= cap) m = cap - 1;
+        memcpy(out, fb, m);
+        out[m] = '\0';
+        return m;
+    }
+    return n;
+}
+
+bool tr_portal_choose_offer(const tr_portal_offer_t *offers, size_t n,
+                            tr_portal_format_rank_fn rank_fn, void *rank_ud,
+                            size_t *chosen_idx) {
+    if (!offers || n == 0 || !rank_fn || !chosen_idx) return false;
+    bool have_explicit = false;
+    for (size_t i = 0; i < n; i++) if (offers[i].has_modifier) { have_explicit = true; break; }
+    int best_rank = 1000;
+    int best_mod_penalty = 1000;
+    size_t best = 0;
+    bool found = false;
+    for (size_t i = 0; i < n; i++) {
+        int rank = rank_fn(offers[i].format_id, rank_ud);
+        if (rank >= 100) continue;
+        if (have_explicit && !offers[i].has_modifier) continue;
+        int mod_penalty = !offers[i].has_modifier ? 2 : (offers[i].modifier == 0 ? 0 : 1);
+        if (!found || rank < best_rank || (rank == best_rank && mod_penalty < best_mod_penalty)) {
+            found = true;
+            best_rank = rank;
+            best_mod_penalty = mod_penalty;
+            best = i;
+        }
+    }
+    if (!found) return false;
+    *chosen_idx = best;
+    return true;
+}
+
+bool tr_portal_frame_stride(uint32_t width, uint32_t height, uint32_t chunk_size,
+                            uint32_t *stride_out) {
+    if (!stride_out || width == 0 || height == 0) return false;
+    uint64_t min_stride = (uint64_t)width * 4ULL;
+    if ((uint64_t)chunk_size < min_stride * (uint64_t)height) return false;
+    uint32_t stride;
+    if (chunk_size % height == 0) {
+        uint32_t per_row = chunk_size / height;
+        stride = per_row >= min_stride ? per_row : (uint32_t)min_stride;
+    } else {
+        stride = (uint32_t)min_stride;
+    }
+    *stride_out = stride;
+    return true;
+}
