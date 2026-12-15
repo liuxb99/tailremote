@@ -148,6 +148,19 @@ bool isInstalledBuild() {
     return false;
 }
 
+std::wstring resolvedManifestUrl(const std::wstring& overrideUrl) {
+    auto usable = [](const std::wstring& u) {
+        return u.size() > 8 && _wcsnicmp(u.c_str(), L"https://", 8) == 0;
+    };
+    if (usable(overrideUrl)) return overrideUrl;
+    if (!overrideUrl.empty()) return {}; // Explicit non-https override: disabled, never fall back.
+    wchar_t buffer[1024];
+    DWORD n = GetEnvironmentVariableW(L"TAILREMOTE_UPDATE_MANIFEST_URL", buffer, ARRAYSIZE(buffer));
+    if (n == 0 || n >= ARRAYSIZE(buffer)) return {};
+    std::wstring env(buffer, n);
+    return usable(env) ? env : std::wstring{};
+}
+
 CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
                             const std::string& skippedVersion,
                             const std::wstring& manifestUrlOverride) {
@@ -155,7 +168,14 @@ CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
     res.currentVersion = currentVersion();
 
     std::string body, err;
-    const std::wstring url = manifestUrlOverride.empty() ? std::wstring(kManifestUrl) : manifestUrlOverride;
+    // Fork: no configured manifest (override/env) => updates disabled.
+    // Never contact the official manifest from a fork build; report idle
+    // (ok with no update) and make no network call.
+    const std::wstring url = resolvedManifestUrl(manifestUrlOverride);
+    if (url.empty()) {
+        res.ok = true;
+        return res;
+    }
     if (!httpGetToString(url, body, err)) {
         res.error = err;
         return res;

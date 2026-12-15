@@ -87,7 +87,10 @@ std::wstring findFileRecursive(const std::wstring& root, const wchar_t* filename
 DriverSpec resolveDriverSpec() {
     auto spec = pinnedSpec();
     std::string body;
-    if (httpGetString(updater::kManifestUrl, body, 3000)) {
+    // Fork: same manifest resolution as the updater (empty = no metadata
+    // fetch; the pinned spec below remains the fallback).
+    const std::wstring manifestUrl = updater::resolvedManifestUrl();
+    if (!manifestUrl.empty() && httpGetString(manifestUrl, body, 3000)) {
         auto doc = JsonDoc::parse(body);
         const auto key = driverPlatformKey();
         if (auto d = doc["drivers"][key]; d.isObject()) {
