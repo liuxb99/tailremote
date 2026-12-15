@@ -1,0 +1,63 @@
+name: Build Arch Package (fork rehearsal)
+
+# Fork-only (liuxb99/tailremote): builds the Arch .pkg.tar.zst via makepkg
+# for release rehearsal/evidence. workflow_dispatch only — no tag, no
+# release publication, no side effects beyond a CI artifact. Mirrors the
+# build-linux-arch job in release.yml (which only runs during a release).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-arch-pkg:
+    name: Build Arch package (Portal/X11 enabled)
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Arch build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            cmake ninja pkgconf gcc wayland wayland-protocols libpipewire wl-clipboard \
+            curl openssl bzip2 tar zstd python esbuild nodejs \
+            glib2 libx11 libxdamage libxext libxtst libxrandr
+
+      - name: Build Arch package (makepkg)
+        run: |
+          useradd -m builder
+          WORK_DIR="/tmp/tailremote-arch-pkg"
+          mkdir -p "$WORK_DIR" dist
+          cp linux/packaging/arch/PKGBUILD linux/packaging/arch/tailremote.install "$WORK_DIR/"
+          chown -R builder:builder "$WORK_DIR"
+          chmod -R a+rX "$PWD"
+          echo 'COMPRESSZST=(zstd -c -T0 -19 -)' >> /etc/makepkg.conf
+          su - builder -c "cd '$WORK_DIR' && TAILREMOTE_SRC_DIR='$PWD' makepkg -f --noconfirm"
+          cp "$WORK_DIR"/tailremote-*.pkg.tar.zst dist/
+          ls -lh dist/
+
+      - name: Verify package contents (DT_NEEDED + --version)
+        run: |
+          PKG=$(echo dist/tailremote-*.pkg.tar.zst)
+          echo "package: $PKG"
+          sha256sum "$PKG"
+          mkdir -p /tmp/pkgx
+          bsdtar -xf "$PKG" -C /tmp/pkgx
+          ls -l /tmp/pkgx/usr/bin/
+          readelf -d /tmp/pkgx/usr/bin/tailremote | grep NEEDED || true
+          /tmp/pkgx/usr/bin/tailremote --version || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-arch-x86_64-rehearsal
+          path: dist/tailremote-*.pkg.tar.zst
+          if-no-files-found: error
