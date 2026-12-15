@@ -7,7 +7,20 @@
 
 namespace tv::updater {
 
+// Upstream official manifest. Retained for upstream parity; fork code paths
+// must NOT use it directly — go through resolvedManifestUrl() below.
 inline constexpr const wchar_t* kManifestUrl = L"https://updates.tailremote.com/latest.json";
+
+// Fork (liuxb99): resolves the effective update-manifest URL. Precedence:
+// explicit override > TAILREMOTE_UPDATE_MANIFEST_URL env var (https only) >
+// empty string, meaning updates are disabled and no network call is made.
+// Fork builds must never fall back to kManifestUrl: an upstream release
+// would overwrite fork changes when installed. NOTE: a Windows Service
+// process only sees machine-level env vars set before service start;
+// per-user env does not apply (settings.json wiring is follow-up U-3b).
+// Versioning caveat: isNewerVersion() ignores "+build" suffixes, so a fork
+// manifest must bump the core semver (e.g. 2.1.1+dw1) to ever trigger.
+std::wstring resolvedManifestUrl(const std::wstring& overrideUrl = L"");
 
 struct UpdateInfo {
     std::string version;
@@ -102,7 +115,9 @@ std::string computeFileSha256(const std::wstring& filePath);
 // Checks whether a PE file has a valid Authenticode signature via WinVerifyTrust.
 bool isAuthenticodeSigned(const std::wstring& filePath);
 
-// Checks https://updates.tailremote.com/latest.json for an update.
+// Checks resolvedManifestUrl(manifestUrlOverride) for an update. An empty
+// resolution means updates are disabled: returns ok=true, no update, and
+// makes no network call.
 CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
                             const std::string& skippedVersion,
                             const std::wstring& manifestUrlOverride = L"");

@@ -109,10 +109,14 @@ final class UpdaterMenuTests: XCTestCase {
             },
             executableURLProvider: { execURL }
         )
+        // Fork patch: manifestURL defaults to nil (updates disabled); point it
+        // at the stub-intercepted URL so tests exercise the fetch path.
+        AppUpdater.manifestURL = URL(string: "https://manifest.stub.local/latest.json")!
         delegate = AppDelegate(updater: updater)
     }
 
     override func tearDown() async throws {
+        AppUpdater.manifestURL = nil // Fork patch: restore disabled default.
         StubUpdaterURLProtocol.installHandler(nil)
         delegate?.mainWindow?.window?.close()
         for window in NSApp.windows where !initialWindowIDs.contains(ObjectIdentifier(window)) {
