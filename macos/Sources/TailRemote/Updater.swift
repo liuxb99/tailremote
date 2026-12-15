@@ -7,7 +7,21 @@ final class AppUpdater {
     static let shared = AppUpdater()
     static let didChangeNotification = Notification.Name("TailRemoteAppUpdaterDidChange")
 
-    static let manifestURL = URL(string: "https://updates.tailremote.com/latest.json")!
+    // Fork (liuxb99): fork builds must never contact the official update
+    // manifest — an upstream "available" release would overwrite fork changes
+    // when installed. Updates stay disabled (nil) unless
+    // TAILREMOTE_UPDATE_MANIFEST_URL names an https manifest; fork releases
+    // should point it at the fork's own manifest host (FORK-POLICY section 6).
+    // NOTE: GUI apps do not inherit shell env — set it with
+    // `launchctl setenv TAILREMOTE_UPDATE_MANIFEST_URL https://...` before launch.
+    static var manifestURL: URL? = AppUpdater.configuredManifestURL()
+
+    private static func configuredManifestURL() -> URL? {
+        guard let raw = ProcessInfo.processInfo.environment["TAILREMOTE_UPDATE_MANIFEST_URL"],
+              let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              url.scheme?.lowercased() == "https" else { return nil }
+        return url
+    }
 
     enum State: Equatable {
         case idle
@@ -102,6 +116,7 @@ final class AppUpdater {
 
     func startAutomaticChecks() {
         guard periodicTask == nil else { return }
+        guard Self.manifestURL != nil else { return } // Fork: updates disabled, no timer.
         periodicTask = Task { [weak self] in
             // Delay initial check so startup stays snappy.
             try? await Task.sleep(for: .seconds(6))
@@ -126,6 +141,16 @@ final class AppUpdater {
             return nil
         default:
             break
+        }
+        guard Self.manifestURL != nil else {
+            // Fork build: no manifest configured (see manifestURL docs).
+            // Never fall back to the official upstream manifest.
+            state = .idle
+            if manual {
+                NSLog("TailRemote update check skipped: no manifest URL configured (fork build).")
+                return "Updates are disabled in this fork build (no manifest URL configured)."
+            }
+            return nil
         }
         guard let installed = resolveInstalledApp() else {
             if manual {
@@ -355,7 +380,7 @@ final class AppUpdater {
             summary: summary,
             context: context,
             rawError: rawError,
-            status: "currentVersion=\(currentVersion), manifestURL=\(Self.manifestURL.absoluteString)"
+            status: "currentVersion=\(currentVersion), manifestURL=\(Self.manifestURL?.absoluteString ?? "<disabled>")"
         )
     }
 }
@@ -371,7 +396,12 @@ extension AppUpdater {
         let session = URLSession(configuration: config)
         defer { session.finishTasksAndInvalidate() }
 
-        var request = URLRequest(url: Self.manifestURL)
+        guard let manifestURL = Self.manifestURL else {
+            throw NSError(domain: "TailRemoteUpdater", code: 13, userInfo: [
+                NSLocalizedDescriptionKey: "Update checks are disabled (no manifest URL configured)."
+            ])
+        }
+        var request = URLRequest(url: manifestURL)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
