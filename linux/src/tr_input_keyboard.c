@@ -227,6 +227,16 @@ void tr_input_key(tr_input_t *in, const char *dom_code, bool down, uint8_t mods)
     }
 #endif
 
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (in->portal_impl) {
+        uint32_t evdev = dom_code_to_evdev(dom_code);
+        if (evdev == 0) return;
+        pthread_mutex_lock(&in->lock);
+        tr_portal_input_key(in->portal_impl, evdev, down);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
+#endif
     const uint32_t keycode = dom_code_to_evdev(dom_code);
     if (keycode == 0) {
         return;

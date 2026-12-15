@@ -4,7 +4,7 @@ Priority: optional
 Maintainer: TailRemote Integration <noreply@localhost>
 Build-Depends: debhelper-compat (= 13), cmake (>= 3.20), ninja-build, pkg-config,
                libwayland-dev, wayland-protocols, libssl-dev, libpipewire-0.3-dev,
-               libx11-dev, libxdamage-dev, libxext-dev, libxtst-dev, libxrandr-dev,
+               libx11-dev, libxdamage-dev, libxext-dev, libxtst-dev, libxrandr-dev, libglib2.0-dev,
                python3
 Standards-Version: 4.6.2
 Homepage: https://github.com/LewisOrton/tailremote
@@ -21,7 +21,7 @@ Architecture: amd64 arm64
 # pipewire 列 Recommends: 無 PipeWire 時音效停用、視訊不受影響（依後端擇配）。
 # wl-clipboard (Wayland) 與 xclip (X11) 依顯示後端擇一使用，皆列 Depends 以保全功能。
 Depends: ${shlibs:Depends}, ${misc:Depends},
-         libwayland-client0, libgbm1, libva2, libva-drm2,
+         libwayland-client0, libglib2.0-0t64 | libglib2.0-0, libgbm1, libva2, libva-drm2,
          libx11-6, libxdamage1, libxext6, libxtst6, libxrandr2,
          wl-clipboard, xclip, curl
 Recommends: tailscale, pipewire, wireplumber,

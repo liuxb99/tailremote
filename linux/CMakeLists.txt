@@ -39,6 +39,20 @@ endif()
 set(TR_WL_GENERATED_HDRS "")
 set(TR_WL_GENERATED_SRCS "")
 
+# Portal backend (R3): GIO + PipeWire both required; else disabled w/ warning.
+# Debian build deps: libglib2.0-dev (+ libpipewire-0.3-dev above).
+option(TAILREMOTE_PORTAL "Build xdg-desktop-portal ScreenCast/RemoteDesktop backend (auto-detect, default ON)" ON)
+set(TR_HAS_PORTAL OFF)
+if(TAILREMOTE_PORTAL)
+  pkg_check_modules(GIOLIB QUIET IMPORTED_TARGET gio-2.0)
+  if(GIOLIB_FOUND AND PIPEWIRE_FOUND)
+    set(TR_HAS_PORTAL ON)
+    message(STATUS "TailRemote: Portal backend enabled (gio-2.0 + libpipewire found)")
+  else()
+    message(WARNING "TailRemote: Portal backend requested but gio-2.0/libpipewire missing; disabled. Install: libglib2.0-dev libpipewire-0.3-dev")
+  endif()
+endif()
+
 function(tr_add_wayland_protocol XML_PATH NAME)
   set(_hdr "${CMAKE_CURRENT_BINARY_DIR}/${NAME}-client-protocol.h")
   set(_src "${CMAKE_CURRENT_BINARY_DIR}/${NAME}-protocol.c")
@@ -113,6 +127,7 @@ set(TR_WOL_SOURCES
 
 set(TR_LINUX_SOURCES
   src/tr_backend_select.c
+  src/portal/tr_portal_fsm.c
   src/tr_json.c
   src/tr_proc.c
   src/tr_settings.c
@@ -168,6 +183,12 @@ if(TR_HAS_X11)
     src/tr_input_x11.c
   )
 endif()
+if(TR_HAS_PORTAL)
+  list(APPEND TR_LINUX_SOURCES
+    src/portal/tr_portal.c
+    src/portal/tr_portal_input.c
+  )
+endif()
 
 add_executable(tailremote ${TR_LINUX_SOURCES} src/main.c)
 target_include_directories(tailremote PRIVATE
@@ -208,6 +229,13 @@ target_link_libraries(tailremote PRIVATE
 if(PIPEWIRE_FOUND)
   target_compile_definitions(tailremote PRIVATE TAILREMOTE_HAS_PIPEWIRE=1)
   target_link_libraries(tailremote PRIVATE PkgConfig::PIPEWIRE)
+endif()
+if(TR_HAS_PORTAL)
+  target_compile_definitions(tailremote PRIVATE TAILREMOTE_HAS_PORTAL=1)
+  target_link_libraries(tailremote PRIVATE PkgConfig::GIOLIB)
+  if(PIPEWIRE_FOUND)
+    target_link_libraries(tailremote PRIVATE PkgConfig::PIPEWIRE)
+  endif()
 endif()
 if(TR_HAS_X11)
   target_compile_definitions(tailremote PRIVATE TAILREMOTE_HAS_X11=1)
@@ -323,9 +351,25 @@ if(BUILD_TESTING)
       PkgConfig::X11LIB PkgConfig::XDAMAGELIB PkgConfig::XEXTLIB PkgConfig::XTESTLIB PkgConfig::XRANDRLIB
       dl pthread m
     )
+    if(TR_HAS_PORTAL)
+      target_compile_definitions(test_x11_capture PRIVATE TAILREMOTE_HAS_PORTAL=1)
+      target_link_libraries(test_x11_capture PRIVATE PkgConfig::GIOLIB)
+    endif()
     add_test(NAME test_x11_capture COMMAND test_x11_capture)
     set_tests_properties(test_x11_capture PROPERTIES SKIP_RETURN_CODE 77)
+    # Xvfb-wrapped variant: self-skips (77) when Xvfb unavailable
+    add_test(NAME test_x11_capture_xvfb
+      COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_xvfb_test.sh" $<TARGET_FILE:test_x11_capture>)
+    set_tests_properties(test_x11_capture_xvfb PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
   endif()
+
+  add_executable(test_portal_fsm
+    tests/test_portal_fsm.c
+    src/portal/tr_portal_fsm.c
+  )
+  target_include_directories(test_portal_fsm PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_compile_options(test_portal_fsm PRIVATE -Wall -Wextra -Werror)
+  add_test(NAME test_portal_fsm COMMAND test_portal_fsm)
 
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)

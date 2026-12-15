@@ -408,6 +408,25 @@ tr_capture_t *tr_capture_create(const char *display_id, int target_fps,
         return cap;
     }
 #endif
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (tr_backend_uses_portal()) {
+        cap->portal_impl = tr_portal_capture_create_impl(display_id, target_fps, on_frame, on_cursor, userdata, NULL);
+        if (!cap->portal_impl) { free(cap); return NULL; }
+        if (display_id && display_id[0] != '\0') snprintf(cap->display_id, sizeof(cap->display_id), "%s", display_id);
+        cap->target_fps = target_fps > 0 ? target_fps : 60;
+        cap->on_frame = on_frame;
+        cap->on_cursor = on_cursor;
+        cap->userdata = userdata;
+        atomic_init(&cap->active, false);
+        atomic_init(&cap->is_headless, false);
+        atomic_init(&cap->stop_req, false);
+        atomic_init(&cap->settle_req, false);
+        atomic_init(&cap->show_cursor, false);
+        atomic_init(&cap->cursor_dirty, false);
+        atomic_init(&cap->dmabuf_disabled, false);
+        return cap;
+    }
+#endif
     for (int i = 0; i < TR_BUF_SLOTS; i++) {
         cap->bufs[i].fd    = -1;
         cap->dmabufs[i].fd = -1;
@@ -454,6 +473,13 @@ int tr_capture_start(tr_capture_t *cap) {
         return rc;
     }
 #endif
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (cap->portal_impl) {
+        int rc = tr_portal_capture_start_impl(cap->portal_impl);
+        if (rc == 0) { cap->started = true; atomic_store(&cap->active, true); }
+        return rc;
+    }
+#endif
     tr_capture_wake_dpms();
     atomic_store(&cap->stop_req, false);
     atomic_store(&cap->active, true);
@@ -478,6 +504,14 @@ void tr_capture_stop(tr_capture_t *cap) {
         return;
     }
 #endif
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (cap->portal_impl) {
+        tr_portal_capture_stop_impl(cap->portal_impl);
+        cap->started = false;
+        atomic_store(&cap->active, false);
+        return;
+    }
+#endif
     atomic_store(&cap->stop_req, true);
     atomic_store(&cap->active, false);
     wake_capture_thread(cap);
@@ -492,6 +526,9 @@ void tr_capture_set_show_cursor(tr_capture_t *cap, bool show) {
     }
 #ifdef TAILREMOTE_HAS_X11
     if (cap->x11_impl) { tr_capture_x11_set_show_cursor(cap->x11_impl, show); return; }
+#endif
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (cap->portal_impl) return; /* portal 幀游標模式由 cursor_mode 決定 (EMBEDDED/METADATA) */
 #endif
     bool changed = (atomic_exchange(&cap->show_cursor, show) != show);
     tr_capture_sync_cursor_hide(cap);
@@ -508,6 +545,9 @@ void tr_capture_disable_dmabuf(tr_capture_t *cap) {
 #ifdef TAILREMOTE_HAS_X11
     if (cap->x11_impl) return; /* X11 幀本為 SHM，無 dmabuf 可停 */
 #endif
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (cap->portal_impl) return;
+#endif
     if (!atomic_exchange(&cap->dmabuf_disabled, true)) {
         atomic_store(&cap->cursor_dirty, true);
         wake_capture_thread(cap);
@@ -521,6 +561,9 @@ void tr_capture_request_settle(tr_capture_t *cap) {
 #ifdef TAILREMOTE_HAS_X11
     if (cap->x11_impl) { tr_capture_x11_request_settle(cap->x11_impl); return; }
 #endif
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (cap->portal_impl) { tr_portal_capture_request_settle_impl(cap->portal_impl); return; }
+#endif
     atomic_store(&cap->settle_req, true);
     wake_capture_thread(cap);
 }
@@ -533,6 +576,14 @@ void tr_capture_destroy(tr_capture_t *cap) {
     if (cap->x11_impl) {
         tr_capture_x11_destroy(cap->x11_impl);
         cap->x11_impl = NULL;
+        free(cap);
+        return;
+    }
+#endif
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (cap->portal_impl) {
+        tr_portal_capture_destroy_impl(cap->portal_impl);
+        cap->portal_impl = NULL;
         free(cap);
         return;
     }

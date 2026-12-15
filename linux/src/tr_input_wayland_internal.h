@@ -86,6 +86,8 @@ struct tr_input {
 
     /* X11 prototype backend (R2): non-NULL when tr_backend_uses_x11() */
     void    *x11_impl;
+    /* Portal RemoteDesktop backend (R3): non-NULL when tr_backend_uses_portal() */
+    void    *portal_impl;
 };
 
 uint32_t tr_input_now_ms(void);
@@ -106,4 +108,15 @@ void tr_x11input_mouse_button(void *impl, uint32_t button_index, bool down);
 void tr_x11input_mouse_wheel(void *impl, double dx, double dy);
 void tr_x11input_key(void *impl, const char *dom_code, bool down, uint8_t mods);
 void tr_x11input_release_all(void *impl);
+#endif
+
+#ifdef TAILREMOTE_HAS_PORTAL
+/* Portal RemoteDesktop backend (src/portal/tr_portal_input.c) */
+void *tr_portal_input_create_impl(const char *screencast_session_handle);
+void tr_portal_input_destroy_impl(void *impl);
+void tr_portal_input_mouse_move(void *impl, double norm_x, double norm_y, uint32_t stream_node_id);
+void tr_portal_input_mouse_button(void *impl, uint32_t button_index, bool down, uint32_t stream_node_id);
+void tr_portal_input_mouse_wheel(void *impl, double dx, double dy, uint32_t stream_node_id);
+void tr_portal_input_key(void *impl, uint32_t evdev_keycode, bool down);
+void tr_portal_input_release_all(void *impl);
 #endif

@@ -145,6 +145,8 @@ struct tr_capture {
 
     /* X11 prototype backend (R2): non-NULL when tr_backend_uses_x11() */
     void    *x11_impl;
+    /* Portal backend (R3): non-NULL when tr_backend_uses_portal() */
+    void    *portal_impl;
 };
 
 static inline bool is_headless_display_id(const char *display_id) {
@@ -173,4 +175,15 @@ void tr_capture_x11_destroy(void *impl);
 void tr_capture_x11_request_settle(void *impl);
 void tr_capture_x11_set_show_cursor(void *impl, bool show);
 int tr_capture_x11_list_displays(tr_display_t *out, int max_out);
+#endif
+
+#ifdef TAILREMOTE_HAS_PORTAL
+/* Portal backend (src/portal/tr_portal.c) */
+void *tr_portal_capture_create_impl(const char *display_id, int target_fps,
+                                    tr_frame_cb on_frame, tr_cursor_cb on_cursor,
+                                    void *userdata, const char *restore_token);
+int tr_portal_capture_start_impl(void *impl);
+void tr_portal_capture_stop_impl(void *impl);
+void tr_portal_capture_destroy_impl(void *impl);
+void tr_portal_capture_request_settle_impl(void *impl);
 #endif
