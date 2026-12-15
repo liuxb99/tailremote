@@ -1,5 +1,6 @@
 #include "tr_input_keymap.h"
 #include "tr_input_wayland_internal.h"
+#include "tr_backend_select.h"
 
 bool tr_input_key_bitset_get(const uint64_t bits[4], uint32_t keycode) {
     if (keycode >= 256) {
@@ -137,6 +138,11 @@ static uint32_t dom_code_to_evdev(const char *code) {
     return 0;
 }
 
+/* Public wrapper for X11 input backend (R2): DOM code -> evdev keycode */
+uint32_t tr_input_dom_to_evdev(const char *code) {
+    return dom_code_to_evdev(code);
+}
+
 static bool is_modifier_keycode(uint32_t keycode) {
     return keycode == TR_KEY_LEFTSHIFT || keycode == TR_KEY_RIGHTSHIFT ||
            keycode == TR_KEY_LEFTCTRL  || keycode == TR_KEY_RIGHTCTRL  ||
@@ -212,6 +218,15 @@ void tr_input_key(tr_input_t *in, const char *dom_code, bool down, uint8_t mods)
         return;
     }
 
+#ifdef TAILREMOTE_HAS_X11
+    if (in->x11_impl) {
+        pthread_mutex_lock(&in->lock);
+        tr_x11input_key(in->x11_impl, dom_code, down, mods);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
+#endif
+
     const uint32_t keycode = dom_code_to_evdev(dom_code);
     if (keycode == 0) {
         return;
@@ -253,4 +268,3 @@ void tr_input_key(tr_input_t *in, const char *dom_code, bool down, uint8_t mods)
     }
     pthread_mutex_unlock(&in->lock);
 }
-

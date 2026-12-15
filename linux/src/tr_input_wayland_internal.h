@@ -83,9 +83,27 @@ struct tr_input {
     uint64_t pressed_keys[4];   /* bitset for Linux evdev keycodes 0..255 */
     uint32_t mods_depressed;
     uint32_t mods_locked;
+
+    /* X11 prototype backend (R2): non-NULL when tr_backend_uses_x11() */
+    void    *x11_impl;
 };
 
 uint32_t tr_input_now_ms(void);
 bool tr_input_key_bitset_get(const uint64_t bits[4], uint32_t keycode);
 void tr_input_key_bitset_set(uint64_t bits[4], uint32_t keycode, bool down);
 int tr_input_upload_xkb_keymap(struct zwp_virtual_keyboard_v1 *vkbd);
+/* DOM KeyboardEvent.code -> Linux evdev keycode (0 = unknown); impl in tr_input_keyboard.c */
+uint32_t tr_input_dom_to_evdev(const char *code);
+
+#ifdef TAILREMOTE_HAS_X11
+/* X11 input backend (tr_input_x11.c) */
+bool tr_capture_x11_resolve_rect(void *dpy, const char *display_id, int *rx, int *ry, int *rw, int *rh);
+void *tr_x11input_create(const char *display_id);
+void tr_x11input_destroy(void *impl);
+void tr_x11input_set_output(void *impl, const char *display_id);
+void tr_x11input_mouse_move(void *impl, double norm_x, double norm_y);
+void tr_x11input_mouse_button(void *impl, uint32_t button_index, bool down);
+void tr_x11input_mouse_wheel(void *impl, double dx, double dy);
+void tr_x11input_key(void *impl, const char *dom_code, bool down, uint8_t mods);
+void tr_x11input_release_all(void *impl);
+#endif

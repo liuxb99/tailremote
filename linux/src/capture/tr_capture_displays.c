@@ -3,6 +3,7 @@
 #endif
 
 #include "tr_capture_internal.h"
+#include "tr_backend_select.h"
 #include "tr_json.h"
 #include "tr_proc.h"
 
@@ -27,6 +28,12 @@ int tr_capture_list_displays(tr_display_t *out, int max_out) {
     if (!out || max_out <= 0) {
         return -1;
     }
+
+#ifdef TAILREMOTE_HAS_X11
+    if (tr_backend_uses_x11()) {
+        return tr_capture_x11_list_displays(out, max_out);
+    }
+#endif
 
     const char *argv[] = {"hyprctl", "-j", "monitors", NULL};
     char *json = NULL;
@@ -90,6 +97,13 @@ int tr_capture_list_displays(tr_display_t *out, int max_out) {
 
 int tr_capture_ensure_headless(int width, int height, int fps, float scale,
                                char *out_name, size_t out_cap) {
+#ifdef TAILREMOTE_HAS_X11
+    if (tr_backend_uses_x11()) {
+        /* X11 無法建立虛擬輸出；需 Xvfb/嵌套 X server 先存在（原型限制） */
+        (void)width; (void)height; (void)fps; (void)scale; (void)out_name; (void)out_cap;
+        return -1;
+    }
+#endif
     if (width <= 0)  width = 1920;
     if (height <= 0) height = 1080;
     if (fps <= 0)    fps = 60;
@@ -160,6 +174,9 @@ int tr_capture_ensure_headless(int width, int height, int fps, float scale,
 }
 
 int tr_capture_remove_headless(const char *name) {
+#ifdef TAILREMOTE_HAS_X11
+    if (tr_backend_uses_x11()) { (void)name; return 0; } /* X11 無虛擬輸出可刪（no-op） */
+#endif
     const char *target = (name && name[0]) ? name : "TAILREMOTE";
     const char *argv[] = {"hyprctl", "output", "remove", target, NULL};
     return run_hyprctl(argv, NULL, NULL);

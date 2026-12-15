@@ -18,6 +18,24 @@ pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 pkg_check_modules(PIPEWIRE QUIET IMPORTED_TARGET libpipewire-0.3)
 
+# X11 backend (R2 prototype): option ON = auto-detect; missing libs -> disabled w/ warning.
+# Debian: libx11-dev libxdamage-dev libxext-dev libxtst-dev libxrandr-dev
+option(TAILREMOTE_X11 "Build X11 capture/input backend (auto-detect, default ON)" ON)
+set(TR_HAS_X11 OFF)
+if(TAILREMOTE_X11)
+  pkg_check_modules(X11LIB QUIET IMPORTED_TARGET x11)
+  pkg_check_modules(XDAMAGELIB QUIET IMPORTED_TARGET xdamage)
+  pkg_check_modules(XEXTLIB QUIET IMPORTED_TARGET xext)
+  pkg_check_modules(XTESTLIB QUIET IMPORTED_TARGET xtst)
+  pkg_check_modules(XRANDRLIB QUIET IMPORTED_TARGET xrandr)
+  if(X11LIB_FOUND AND XDAMAGELIB_FOUND AND XEXTLIB_FOUND AND XTESTLIB_FOUND AND XRANDRLIB_FOUND)
+    set(TR_HAS_X11 ON)
+    message(STATUS "TailRemote: X11 backend enabled (x11/xdamage/xext/xtst/xrandr found)")
+  else()
+    message(WARNING "TailRemote: X11 backend requested but libs missing; disabled. Install: libx11-dev libxdamage-dev libxext-dev libxtst-dev libxrandr-dev")
+  endif()
+endif()
+
 set(TR_WL_GENERATED_HDRS "")
 set(TR_WL_GENERATED_SRCS "")
 
@@ -94,6 +112,7 @@ set(TR_WOL_SOURCES
 )
 
 set(TR_LINUX_SOURCES
+  src/tr_backend_select.c
   src/tr_json.c
   src/tr_proc.c
   src/tr_settings.c
@@ -139,12 +158,18 @@ set(TR_LINUX_SOURCES
   src/panel/tr_panel_events.c
   src/panel/tr_panel_wayland.c
   "${TR_SHARED_DIR}/MiniQr.c"
-  src/main.c
   ${TR_WL_GENERATED_SRCS}
   ${TR_WL_GENERATED_HDRS}
 )
 
-add_executable(tailremote ${TR_LINUX_SOURCES})
+if(TR_HAS_X11)
+  list(APPEND TR_LINUX_SOURCES
+    src/capture/tr_capture_x11.c
+    src/tr_input_x11.c
+  )
+endif()
+
+add_executable(tailremote ${TR_LINUX_SOURCES} src/main.c)
 target_include_directories(tailremote PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -183,6 +208,10 @@ target_link_libraries(tailremote PRIVATE
 if(PIPEWIRE_FOUND)
   target_compile_definitions(tailremote PRIVATE TAILREMOTE_HAS_PIPEWIRE=1)
   target_link_libraries(tailremote PRIVATE PkgConfig::PIPEWIRE)
+endif()
+if(TR_HAS_X11)
+  target_compile_definitions(tailremote PRIVATE TAILREMOTE_HAS_X11=1)
+  target_link_libraries(tailremote PRIVATE PkgConfig::X11LIB PkgConfig::XDAMAGELIB PkgConfig::XEXTLIB PkgConfig::XTESTLIB PkgConfig::XRANDRLIB)
 endif()
 
 include(CTest)
@@ -266,6 +295,37 @@ if(BUILD_TESTING)
     pthread
   )
   add_test(NAME test_tailhttp_guards COMMAND test_tailhttp_guards)
+
+  if(TR_HAS_X11)
+    add_executable(test_x11_capture
+      tests/test_x11_capture.c
+      ${TR_LINUX_SOURCES}
+    )
+    target_include_directories(test_x11_capture PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/include"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${TR_SHARED_DIR}"
+      "${CMAKE_CURRENT_BINARY_DIR}"
+    )
+    target_compile_definitions(test_x11_capture PRIVATE
+      TAILREMOTE_VERSION="${TAILREMOTE_VERSION}"
+      TAILREMOTE_HAS_VAAPI=1
+      TAILREMOTE_HAS_X11=1
+      _GNU_SOURCE
+    )
+    if(PIPEWIRE_FOUND)
+      target_compile_definitions(test_x11_capture PRIVATE TAILREMOTE_HAS_PIPEWIRE=1)
+      target_link_libraries(test_x11_capture PRIVATE PkgConfig::PIPEWIRE)
+    endif()
+    target_compile_options(test_x11_capture PRIVATE -Wall -Wextra)
+    target_link_libraries(test_x11_capture PRIVATE
+      tailrtc tailopus tailhttp PkgConfig::WAYLAND_CLIENT
+      PkgConfig::X11LIB PkgConfig::XDAMAGELIB PkgConfig::XEXTLIB PkgConfig::XTESTLIB PkgConfig::XRANDRLIB
+      dl pthread m
+    )
+    add_test(NAME test_x11_capture COMMAND test_x11_capture)
+    set_tests_properties(test_x11_capture PROPERTIES SKIP_RETURN_CODE 77)
+  endif()
 
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)

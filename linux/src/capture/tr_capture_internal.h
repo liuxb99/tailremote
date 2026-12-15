@@ -142,6 +142,9 @@ struct tr_capture {
     uint32_t frame_flags;
     bool     frame_done;
     bool     frame_failed;
+
+    /* X11 prototype backend (R2): non-NULL when tr_backend_uses_x11() */
+    void    *x11_impl;
 };
 
 static inline bool is_headless_display_id(const char *display_id) {
@@ -156,3 +159,18 @@ bool tr_capture_open_wayland(tr_capture_t *cap);
 void tr_capture_close_wayland(tr_capture_t *cap);
 void tr_capture_start_frame(tr_capture_t *cap);
 void tr_capture_release_dmabufs(tr_capture_t *cap);
+
+#ifdef TAILREMOTE_HAS_X11
+/* X11 backend (tr_capture_x11.c) — display rect shared with input backend */
+struct _XDisplay;
+bool tr_capture_x11_resolve_rect(struct _XDisplay *dpy, const char *display_id,
+                                 int *rx, int *ry, int *rw, int *rh);
+void *tr_capture_x11_create(const char *display_id, int target_fps,
+                            tr_frame_cb on_frame, tr_cursor_cb on_cursor, void *userdata);
+int tr_capture_x11_start(void *impl);
+void tr_capture_x11_stop(void *impl);
+void tr_capture_x11_destroy(void *impl);
+void tr_capture_x11_request_settle(void *impl);
+void tr_capture_x11_set_show_cursor(void *impl, bool show);
+int tr_capture_x11_list_displays(tr_display_t *out, int max_out);
+#endif

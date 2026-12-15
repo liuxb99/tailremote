@@ -1,5 +1,6 @@
 #include "tr_input.h"
 #include "tr_proc.h"
+#include "tr_backend_select.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -118,12 +119,47 @@ static bool mime_list_contains(const char *list, const char *target) {
     return false;
 }
 
+/* X11 clipboard via xclip (R2 prototype): 介面同 wl 版，selection=CLIPBOARD */
+static int tr_clipboard_read_xclip(char *mime_out, size_t mime_cap, uint8_t **data_out, size_t *len_out) {
+    static const char *const k_pref[] = { "UTF8_STRING", "text/plain", "STRING", "image/png" };
+    const char *list_argv[] = { "xclip", "-selection", "clipboard", "-o", "-t", "TARGETS", NULL };
+    uint8_t *types_buf = NULL;
+    size_t types_len = 0;
+    char mime_copy[128];
+    mime_copy[0] = '\0';
+    if (mime_out && mime_cap > 0 && mime_out[0]) snprintf(mime_copy, sizeof(mime_copy), "%s", mime_out);
+    if (run_capture_stdout(list_argv, 1000, TR_CLIP_TYPES_CAP, &types_buf, &types_len) == 0 && types_buf) {
+        const char *types_str = (const char *)types_buf;
+        if (!(mime_copy[0] && mime_list_contains(types_str, mime_copy))) {
+            mime_copy[0] = '\0';
+            for (size_t i = 0; i < sizeof(k_pref) / sizeof(k_pref[0]); i++) {
+                if (mime_list_contains(types_str, k_pref[i])) { snprintf(mime_copy, sizeof(mime_copy), "%s", k_pref[i]); break; }
+            }
+        }
+        free(types_buf);
+    }
+    if (!mime_copy[0]) snprintf(mime_copy, sizeof(mime_copy), "UTF8_STRING");
+    const char *argv[] = { "xclip", "-selection", "clipboard", "-o", "-t", mime_copy, NULL };
+    int rc = run_capture_stdout(argv, TR_CLIP_TIMEOUT_MS, TR_CLIP_MAX_BYTES, data_out, len_out);
+    if (rc == 0 && mime_out && mime_cap > 0) {
+        if (strcmp(mime_copy, "UTF8_STRING") == 0 || strcmp(mime_copy, "text/plain") == 0 || strcmp(mime_copy, "STRING") == 0)
+            snprintf(mime_out, mime_cap, "text/plain;charset=utf-8");
+        else
+            snprintf(mime_out, mime_cap, "%s", mime_copy);
+    }
+    return rc;
+}
+
 int tr_clipboard_read(char *mime_out, size_t mime_cap, uint8_t **data_out, size_t *len_out) {
     if (!data_out || !len_out) {
         return -1;
     }
     *data_out = NULL;
     *len_out = 0;
+
+    if (tr_backend_uses_x11()) {
+        return tr_clipboard_read_xclip(mime_out, mime_cap, data_out, len_out);
+    }
 
     /* Probe advertised MIME types first */
     const char *list_argv[] = { "wl-paste", "--list-types", NULL };
@@ -203,6 +239,10 @@ int tr_clipboard_write(const char *mime, const uint8_t *data, size_t len) {
     } else {
         snprintf(mime_buf, sizeof(mime_buf), "%s", "text/plain;charset=utf-8");
     }
+    /* xclip 不接受 charset 參數: text MIME 正規化為 UTF8_STRING */
+    if (tr_backend_uses_x11() && strncmp(mime_buf, "text/", 5) == 0) {
+        snprintf(mime_buf, sizeof(mime_buf), "UTF8_STRING");
+    }
 
     int pipefd[2];
     if (pipe(pipefd) != 0) {
@@ -233,7 +273,9 @@ int tr_clipboard_write(const char *mime, const uint8_t *data, size_t len) {
         close(pipefd[1]);
         tr_proc_close_fds_from(3);
 
-        char *argv[] = { "wl-copy", "--type", mime_buf, NULL };
+        char *argv_x11[] = { "xclip", "-selection", "clipboard", "-t", mime_buf, "-i", NULL };
+        char *argv_wl[] = { "wl-copy", "--type", mime_buf, NULL };
+        char **argv = tr_backend_uses_x11() ? argv_x11 : argv_wl;
         execvp(argv[0], argv);
         _exit(127);
     }

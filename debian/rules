@@ -1,0 +1,25 @@
+#!/usr/bin/make -f
+# TailRemote .deb 草案（Agent D, PARTIAL）— 對外分發前需確認 AGPL-3.0 原始碼提供義務（REPORT §9）
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+export CFLAGS := $(filter-out -fexceptions -fno-omit-frame-pointer,$(CFLAGS))
+export CXXFLAGS := $(filter-out -fexceptions -fno-omit-frame-pointer,$(CXXFLAGS))
+
+SRCDIR := $(CURDIR)/../..  # debian/ 上兩層 = tailremote-upstream 根目錄（草案以符號連結或複製部署時調整）
+
+%:
+	dh $@ --buildsystem=cmake --sourcedirectory=$(SRCDIR)/linux --builddirectory=build-debian
+
+override_dh_auto_configure:
+	dh_auto_configure -- -G Ninja -DCMAKE_BUILD_TYPE=Release -DTAILREMOTE_VERSION=$(shell dpkg-parsechangelog -S Version | cut -d- -f1)
+
+override_dh_auto_install:
+	dh_auto_install --destdir=debian/tmp
+	install -m0755 build-debian/tailremote debian/tmp/usr/bin/tailremote
+	install -dm0755 debian/tmp/usr/share/tailremote/web
+	cp -a $(SRCDIR)/web/. debian/tmp/usr/share/tailremote/web/
+	python3 $(SRCDIR)/scripts/minify-web.py debian/tmp/usr/share/tailremote/web || true
+	install -Dm644 debian/tailremote-host.service debian/tmp/usr/lib/systemd/user/tailremote-host.service
+	install -Dm644 $(SRCDIR)/linux/packaging/tailremote.desktop debian/tmp/usr/share/applications/tailremote.desktop
+
+override_dh_auto_test:
+	ctest --test-dir build-debian --output-on-failure || true

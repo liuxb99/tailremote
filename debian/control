@@ -1,0 +1,49 @@
+Source: tailremote
+Section: net
+Priority: optional
+Maintainer: TailRemote Integration <noreply@localhost>
+Build-Depends: debhelper-compat (= 13), cmake (>= 3.20), ninja-build, pkg-config,
+               libwayland-dev, wayland-protocols, libssl-dev, libpipewire-0.3-dev,
+               libx11-dev, libxdamage-dev, libxext-dev, libxtst-dev, libxrandr-dev,
+               python3
+Standards-Version: 4.6.2
+Homepage: https://github.com/LewisOrton/tailremote
+# 對外分發來源路徑（授權雙軌定案）: 公開 fork 放修改後原始碼 /
+# private 僅外部邊界整合。AGPL-3.0-only: 任何對外 .deb 分發必須以公開 fork
+# 來源路徑提供對應原始碼，不得只發二進位。
+Vcs-Git: https://github.com/LewisOrton/tailremote.git
+Rules-Requires-Root: no
+
+Package: tailremote
+Architecture: amd64 arm64
+# tailscale 不列 Depends: Debian 官方庫無此套件（需 Tailscale 官方 apt 源另裝），
+# 列 Recommends 並於 Description/README.Debian 說明；--direct 模式可免 tailscale。
+# pipewire 列 Recommends: 無 PipeWire 時音效停用、視訊不受影響（依後端擇配）。
+# wl-clipboard (Wayland) 與 xclip (X11) 依顯示後端擇一使用，皆列 Depends 以保全功能。
+Depends: ${shlibs:Depends}, ${misc:Depends},
+         libwayland-client0, libgbm1, libva2, libva-drm2,
+         libx11-6, libxdamage1, libxext6, libxtst6, libxrandr2,
+         wl-clipboard, xclip, curl
+Recommends: tailscale, pipewire, wireplumber,
+            intel-media-va-driver | i965-va-driver | mesa-va-drivers,
+            libnotify-bin
+Suggests: vainfo, xdg-desktop-portal, xdg-desktop-portal-wlr,
+          xdg-desktop-portal-gnome, xdg-desktop-portal-kde, nvidia-driver
+Description: Native remote desktop host over Tailscale (Debian port, draft)
+ Pure-C11 WebRTC remote desktop host. Hardware encoding only: NVIDIA NVENC
+ (direct, via dlopen of libcuda/libnvidia-encode) or VA-API (Intel/AMD).
+ No software video encoder fallback exists; without hardware encoding the
+ host serves no frames and reports encoder=none.
+ .
+ Platform limits (honest, R2):
+  * Wayland capture requires a wlr-screencopy compositor (Hyprland/sway
+    class). GNOME/KDE Wayland capture via xdg-desktop-portal ScreenCast
+    is the formal P0 porting target and is NOT yet implemented (R3).
+  * X11 backend (XDamage+XShm capture, XTest input, xclip clipboard) is
+    an experimental prototype (PARTIAL, Xvfb-verified on ARM64 proot;
+    real X11 desktop + GPU encoding unverified).
+  * NVIDIA uses direct NVENC; the VA-API-on-NVIDIA bridge
+    (nvidia-vaapi-driver) is intentionally not used upstream.
+  * Requires external tailscale (official Tailscale apt repo) for
+    Tailnet mode, or use --direct LAN/VPN mode.
+License: AGPL-3.0-only

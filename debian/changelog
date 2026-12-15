@@ -1,0 +1,8 @@
+tailremote (2.0.0-1) unstable; urgency=low
+
+  * Debian 13 (trixie) amd64/arm64 移植草案: CMake 建置、user service
+    改 graphical-session.target、web 資產佈局。
+  * PARTIAL: 僅於 Ubuntu 24.04 ARM64 proot 驗證建置與 ctest 7/7;
+    擷取/硬編(E2E)需實機驗證。X11/portal 後端尚未移植。
+
+ -- TailRemote Integration <noreply@localhost>  Tue, 16 Dec 2026 01:20:00 +0800
