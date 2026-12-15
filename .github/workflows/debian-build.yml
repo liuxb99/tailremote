@@ -13,7 +13,7 @@ name: debian-build
 
 on:
   push:
-    branches: [dw, main]
+    branches: ["dw/**", main]
     paths:
       - "linux/**"
       - "tailrtc/**"
@@ -22,7 +22,7 @@ on:
       - "debian/**"
       - ".github/workflows/debian-build.yml"
   pull_request:
-    branches: [dw, main]
+    branches: ["dw/**", main]
   workflow_dispatch:
 
 jobs:
