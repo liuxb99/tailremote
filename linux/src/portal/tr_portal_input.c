@@ -13,6 +13,7 @@
  *    independently). Prototype passes stored node id (0 until wired).
  */
 #include "tr_portal_internal.h"
+#include "portal/tr_portal_token_store.h"
 #include "tr_portal.h"
 
 #include <gio/gio.h>
@@ -162,7 +163,9 @@ static bool rin_do_create(tr_portal_input_t *in) {
 }
 
 static bool rin_call_simple(tr_portal_input_t *in, const char *method, GVariant *params,
-                            const char *handle_token, tr_portal_event_t ok_event) {
+                            const char *handle_token, tr_portal_event_t ok_event,
+                            GVariant **results_out) {
+    if (results_out) *results_out = NULL;
     /* R6: caller MUST embed handle_token (same token) in options dict;
      * subscription path is derived from it. Missing token = protocol error. */
     if (!handle_token || !handle_token[0]) {
@@ -175,6 +178,7 @@ static bool rin_call_simple(tr_portal_input_t *in, const char *method, GVariant 
     GVariant *results = NULL;
     bool ok = rin_call_wait(in, method, params, rpath, &code, &results);
     g_free(rpath);
+    if (results_out && results) { *results_out = results; results = NULL; }
     if (results) g_variant_unref(results);
     if (!ok) {
         fprintf(stderr, "[portal-input] PROTOCOL ERROR: no Response for %s within consent window (handle_token mismatch or portal drop)\n", method);
@@ -195,7 +199,7 @@ static bool rin_do_select_devices(tr_portal_input_t *in) {
     g_variant_builder_add(&opt, "{sv}", "handle_token", g_variant_new_string(token));
     GVariant *params = g_variant_new("(oa{sv})", in->session_handle, &opt);
     g_variant_builder_clear(&opt);
-    bool r = rin_call_simple(in, "SelectDevices", params, token, TR_PE_SELECT_OK);
+    bool r = rin_call_simple(in, "SelectDevices", params, token, TR_PE_SELECT_OK, NULL);
     g_variant_unref(params);
     g_free(token);
     return r;
@@ -203,14 +207,40 @@ static bool rin_do_select_devices(tr_portal_input_t *in) {
 
 static bool rin_do_start(tr_portal_input_t *in) {
     char *token = rin_token();
+    char tok_in[256];
+    bool use_token = false;
+    pthread_mutex_lock(&in->mu);
+    snprintf(tok_in, sizeof(tok_in), "%s", in->fsm.token_in);
+    use_token = in->fsm.has_token_in && !in->fsm.token_fallback_used && tok_in[0] != '\0';
+    pthread_mutex_unlock(&in->mu);
     GVariantBuilder opt;
     g_variant_builder_init(&opt, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&opt, "{sv}", "handle_token", g_variant_new_string(token));
+    if (use_token) {
+        /* VERIFY (P1/P7): restore_token key placement for RemoteDesktop
+         * Start options must be confirmed against gir on real desktop. */
+        g_variant_builder_add(&opt, "{sv}", "restore_token", g_variant_new_string(tok_in));
+    }
     GVariant *params = g_variant_new("(oosa{sv})", in->session_handle, "", &opt);
     g_variant_builder_clear(&opt);
-    bool r = rin_call_simple(in, "Start", params, token, TR_PE_START_OK);
+    GVariant *results = NULL;
+    bool r = rin_call_simple(in, "Start", params, token, TR_PE_START_OK, &results);
     g_variant_unref(params);
     g_free(token);
+    if (r && results) {
+        const char *newtok = NULL;
+        g_variant_lookup(results, "restore_token", "&s", &newtok);
+        if (newtok && newtok[0]) {
+            char sc_old[256], rd_old[256];
+            tr_portal_token_load(sc_old, sizeof(sc_old), rd_old, sizeof(rd_old));
+            if (tr_portal_token_save(sc_old, newtok)) {
+                fprintf(stderr, "[portal-input] restore token persisted (0600 store, value not logged)\n");
+            } else {
+                fprintf(stderr, "[portal-input] WARN: restore token persist failed\n");
+            }
+        }
+    }
+    if (results) g_variant_unref(results);
     return r;
 }
 
@@ -237,7 +267,12 @@ void *tr_portal_input_create_impl(const char *screencast_session_handle) {
     if (!in) return NULL;
     pthread_mutex_init(&in->mu, NULL);
     atomic_init(&in->stream_node_id, 0);
-    tr_portal_rfsm_init(&in->fsm);
+    {
+        char sc_tok[256], rd_tok[256];
+        sc_tok[0] = '\0'; rd_tok[0] = '\0';
+        (void)tr_portal_token_load(sc_tok, sizeof(sc_tok), rd_tok, sizeof(rd_tok));
+        tr_portal_rfsm_init_with_token(&in->fsm, rd_tok[0] ? rd_tok : NULL);
+    }
     if (screencast_session_handle) {
         snprintf(in->screencast_session, sizeof(in->screencast_session), "%s", screencast_session_handle);
     }

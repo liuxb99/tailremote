@@ -181,12 +181,87 @@ static void test_r6_helpers(void) {
     CHECK(!tr_portal_frame_stride(0, 1080, 1000, &stride), "stride: zero width rejected");
 }
 
+/* R7 token flows: fake transport = driver feeding mock portal Responses. */
+static void test_r7_token_flows(void) {
+    /* Path A: with token (免彈窗流程) — token offered, new token stored */
+    tr_portal_fsm_t f;
+    tr_portal_fsm_init_with_token(&f, "tok-stored-A");
+    CHECK(f.has_token_in && strcmp(f.token_in, "tok-stored-A") == 0, "A: token_in loaded");
+    tr_portal_event_t_in e = ev(TR_PE_SESSION_CREATED);
+    e.str_arg = "/session/a";
+    CHECK(tr_portal_fsm_handle(&f, &e) == TR_PA_CALL_SELECT_SOURCES, "A: -> SELECT (transport offers token)");
+    e = ev(TR_PE_SELECT_OK); e.response_code = 0;
+    CHECK(tr_portal_fsm_handle(&f, &e) == TR_PA_CALL_START, "A: select ok -> START");
+    e = ev(TR_PE_START_OK); e.response_code = 0; e.node_id = 51; e.width = 1920; e.height = 1080;
+    e.str_arg = "tok-fresh-A2";
+    CHECK(tr_portal_fsm_handle(&f, &e) == TR_PA_CALL_OPEN_PW, "A: start ok -> OPEN_PW");
+    CHECK(f.has_restore_token && strcmp(f.restore_token, "tok-fresh-A2") == 0, "A: fresh token captured for persist");
+    CHECK(!f.token_fallback_used, "A: no fallback needed");
+
+    /* Path B: no token (首次授權) — same sequence, no token held */
+    tr_portal_fsm_init_with_token(&f, NULL);
+    CHECK(!f.has_token_in, "B: no token_in");
+    e = ev(TR_PE_SESSION_CREATED); e.str_arg = "/session/b";
+    CHECK(tr_portal_fsm_handle(&f, &e) == TR_PA_CALL_SELECT_SOURCES, "B: -> SELECT (no token)");
+    e = ev(TR_PE_SELECT_OK); e.response_code = 0;
+    CHECK(tr_portal_fsm_handle(&f, &e) == TR_PA_CALL_START, "B: select ok -> START (consent UI)");
+    e = ev(TR_PE_START_OK); e.response_code = 0; e.node_id = 52; e.width = 1280; e.height = 720;
+    e.str_arg = "tok-first-B";
+    CHECK(tr_portal_fsm_handle(&f, &e) == TR_PA_CALL_OPEN_PW, "B: start ok -> OPEN_PW");
+    CHECK(f.has_restore_token && strcmp(f.restore_token, "tok-first-B") == 0, "B: first token captured");
+
+    /* Path C: token rejected -> fallback retry once without token, then succeed */
+    tr_portal_fsm_init_with_token(&f, "tok-stale-C");
+    e = ev(TR_PE_SESSION_CREATED); e.str_arg = "/session/c";
+    tr_portal_fsm_handle(&f, &e);
+    e = ev(TR_PE_RESPONSE_ERROR); e.response_code = 2;
+    CHECK(tr_portal_fsm_handle(&f, &e) == TR_PA_CALL_SELECT_SOURCES, "C: rejected -> retry SELECT");
+    CHECK(f.state == TR_PF_SESSION_CREATED && f.token_fallback_used && !f.has_token_in,
+          "C: fallback state, token cleared");
+    e = ev(TR_PE_SELECT_OK); e.response_code = 0;
+    CHECK(tr_portal_fsm_handle(&f, &e) == TR_PA_CALL_START, "C: retry select ok -> START");
+    e = ev(TR_PE_START_OK); e.response_code = 0; e.node_id = 53; e.width = 2560; e.height = 1440;
+    e.str_arg = "tok-refreshed-C";
+    CHECK(tr_portal_fsm_handle(&f, &e) == TR_PA_CALL_OPEN_PW, "C: fallback start ok");
+    /* second error after fallback -> FAILED (no loop) */
+    tr_portal_fsm_init_with_token(&f, "tok-stale-C2");
+    e = ev(TR_PE_SESSION_CREATED); e.str_arg = "/session/c2";
+    tr_portal_fsm_handle(&f, &e);
+    e = ev(TR_PE_RESPONSE_ERROR); e.response_code = 2;
+    tr_portal_fsm_handle(&f, &e); /* fallback consumed */
+    e = ev(TR_PE_RESPONSE_ERROR); e.response_code = 2;
+    CHECK(tr_portal_fsm_handle(&f, &e) == TR_PA_ABORT && f.state == TR_PF_FAILED,
+          "C: second rejection -> FAILED (no infinite retry)");
+    /* cancel never falls back */
+    tr_portal_fsm_init_with_token(&f, "tok-cancel-C3");
+    e = ev(TR_PE_SESSION_CREATED); e.str_arg = "/session/c3";
+    tr_portal_fsm_handle(&f, &e);
+    e = ev(TR_PE_RESPONSE_CANCEL); e.response_code = 1;
+    CHECK(tr_portal_fsm_handle(&f, &e) == TR_PA_ABORT && f.cancelled && !f.token_fallback_used,
+          "C: user cancel -> FAILED, no fallback");
+
+    /* RemoteDesktop token fallback mirrors screencast */
+    tr_portal_rfsm_t rf;
+    tr_portal_rfsm_init_with_token(&rf, "rd-tok-1");
+    CHECK(rf.has_token_in, "RD: token_in loaded");
+    e = ev(TR_PE_SESSION_CREATED); e.str_arg = "/session/rd";
+    CHECK(tr_portal_rfsm_handle(&rf, &e) == TR_RA_CALL_SELECT_DEVICES, "RD: -> SELECT_DEVICES");
+    e = ev(TR_PE_RESPONSE_ERROR); e.response_code = 2;
+    CHECK(tr_portal_rfsm_handle(&rf, &e) == TR_RA_CALL_SELECT_DEVICES, "RD: rejected -> retry");
+    CHECK(rf.token_fallback_used && !rf.has_token_in, "RD: fallback consumed, token cleared");
+    e = ev(TR_PE_SELECT_OK); e.response_code = 0;
+    CHECK(tr_portal_rfsm_handle(&rf, &e) == TR_RA_CALL_START, "RD: retry select ok -> START");
+    e = ev(TR_PE_START_OK); e.response_code = 0;
+    CHECK(tr_portal_rfsm_handle(&rf, &e) == TR_RA_DONE, "RD: fallback start ok -> DONE");
+}
+
 int main(void) {
     test_screencast_happy();
     test_screencast_cancel();
     test_screencast_errors();
     test_remotedesktop();
     test_r6_helpers();
+    test_r7_token_flows();
     if (g_fail) { printf("FAIL test_portal_fsm (%d failures)\n", g_fail); return 1; }
     printf("PASS test_portal_fsm (mock portal responses, screencast+remotedesktop FSM)\n");
     return 0;

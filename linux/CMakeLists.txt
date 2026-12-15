@@ -128,6 +128,7 @@ set(TR_WOL_SOURCES
 set(TR_LINUX_SOURCES
   src/tr_backend_select.c
   src/portal/tr_portal_fsm.c
+  src/portal/tr_portal_token_store.c
   src/tr_json.c
   src/tr_proc.c
   src/tr_settings.c
@@ -370,6 +371,21 @@ if(BUILD_TESTING)
   target_include_directories(test_portal_fsm PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
   target_compile_options(test_portal_fsm PRIVATE -Wall -Wextra -Werror)
   add_test(NAME test_portal_fsm COMMAND test_portal_fsm)
+
+  add_executable(test_portal_token_store
+    tests/test_portal_token_store.c
+    src/portal/tr_portal_token_store.c
+    src/tr_settings.c
+    src/tr_json.c
+  )
+  target_include_directories(test_portal_token_store PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  )
+  target_compile_definitions(test_portal_token_store PRIVATE _GNU_SOURCE)
+  target_compile_options(test_portal_token_store PRIVATE -Wall -Wextra -Werror -Wno-format-truncation)
+  target_link_libraries(test_portal_token_store PRIVATE dl pthread m)
+  add_test(NAME test_portal_token_store COMMAND test_portal_token_store)
 
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)

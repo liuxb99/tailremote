@@ -11,9 +11,17 @@ static void copy_str(char *dst, size_t cap, const char *src) {
 }
 
 void tr_portal_fsm_init(tr_portal_fsm_t *fsm) {
+    tr_portal_fsm_init_with_token(fsm, NULL);
+}
+
+void tr_portal_fsm_init_with_token(tr_portal_fsm_t *fsm, const char *restore_token_or_null) {
     if (!fsm) return;
     memset(fsm, 0, sizeof(*fsm));
     fsm->state = TR_PF_IDLE;
+    if (restore_token_or_null && restore_token_or_null[0]) {
+        copy_str(fsm->token_in, sizeof(fsm->token_in), restore_token_or_null);
+        fsm->has_token_in = fsm->token_in[0] != '\0';
+    }
 }
 
 static tr_portal_action_t fail(tr_portal_fsm_t *fsm, bool cancelled) {
@@ -29,8 +37,18 @@ tr_portal_action_t tr_portal_fsm_handle(tr_portal_fsm_t *fsm, const tr_portal_ev
         fsm->state = TR_PF_IDLE;
         return TR_PA_ABORT;
     case TR_PE_RESPONSE_CANCEL:
-        return fail(fsm, true);
+        return fail(fsm, true); /* user said no: never fallback-retry */
     case TR_PE_RESPONSE_ERROR:
+        /* R7: rejected restore token -> one fallback without token. */
+        if (fsm->has_token_in && !fsm->token_fallback_used &&
+            (fsm->state == TR_PF_SESSION_CREATED || fsm->state == TR_PF_SOURCES_SELECTED)) {
+            fsm->token_fallback_used = true;
+            fsm->has_token_in = false;
+            fsm->token_in[0] = '\0';
+            fsm->state = TR_PF_SESSION_CREATED;
+            return TR_PA_CALL_SELECT_SOURCES;
+        }
+        return fail(fsm, false);
     case TR_PE_DBUS_ERROR:
     case TR_PE_PW_ERROR:
         return fail(fsm, false);
@@ -69,9 +87,17 @@ tr_portal_action_t tr_portal_fsm_handle(tr_portal_fsm_t *fsm, const tr_portal_ev
 }
 
 void tr_portal_rfsm_init(tr_portal_rfsm_t *fsm) {
+    tr_portal_rfsm_init_with_token(fsm, NULL);
+}
+
+void tr_portal_rfsm_init_with_token(tr_portal_rfsm_t *fsm, const char *restore_token_or_null) {
     if (!fsm) return;
     memset(fsm, 0, sizeof(*fsm));
     fsm->state = TR_RF_IDLE;
+    if (restore_token_or_null && restore_token_or_null[0]) {
+        copy_str(fsm->token_in, sizeof(fsm->token_in), restore_token_or_null);
+        fsm->has_token_in = fsm->token_in[0] != '\0';
+    }
 }
 
 static tr_portal_raction_t rfail(tr_portal_rfsm_t *fsm, bool cancelled) {
@@ -89,6 +115,15 @@ tr_portal_raction_t tr_portal_rfsm_handle(tr_portal_rfsm_t *fsm, const tr_portal
     case TR_PE_RESPONSE_CANCEL:
         return rfail(fsm, true);
     case TR_PE_RESPONSE_ERROR:
+        if (fsm->has_token_in && !fsm->token_fallback_used &&
+            (fsm->state == TR_RF_SESSION_CREATED || fsm->state == TR_RF_DEVICES_SELECTED)) {
+            fsm->token_fallback_used = true;
+            fsm->has_token_in = false;
+            fsm->token_in[0] = '\0';
+            fsm->state = TR_RF_SESSION_CREATED;
+            return TR_RA_CALL_SELECT_DEVICES;
+        }
+        return rfail(fsm, false);
     case TR_PE_DBUS_ERROR:
         return rfail(fsm, false);
     case TR_PE_SESSION_CREATED:

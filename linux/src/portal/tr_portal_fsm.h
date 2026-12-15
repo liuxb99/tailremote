@@ -64,9 +64,15 @@ typedef struct {
     char restore_token[256];
     bool has_restore_token;
     bool cancelled;            /* failure was user cancellation */
+    /* R7 restore-token reuse: token_in offered on (re)SelectSources;
+     * RESPONSE_ERROR with token -> one fallback retry without token. */
+    char token_in[256];
+    bool has_token_in;
+    bool token_fallback_used;
 } tr_portal_fsm_t;
 
 void tr_portal_fsm_init(tr_portal_fsm_t *fsm);
+void tr_portal_fsm_init_with_token(tr_portal_fsm_t *fsm, const char *restore_token_or_null);
 tr_portal_action_t tr_portal_fsm_handle(tr_portal_fsm_t *fsm, const tr_portal_event_t_in *ev);
 
 /* ---------- RemoteDesktop input FSM ---------- */
@@ -82,9 +88,13 @@ typedef struct {
     tr_portal_rfsm_state_t state;
     char session_handle[256];
     bool cancelled;
+    char token_in[256];
+    bool has_token_in;
+    bool token_fallback_used;
 } tr_portal_rfsm_t;
 
 void tr_portal_rfsm_init(tr_portal_rfsm_t *fsm);
+void tr_portal_rfsm_init_with_token(tr_portal_rfsm_t *fsm, const char *restore_token_or_null);
 /* events reuse tr_portal_event_t: SESSION_CREATED -> CALL select-devices (ABI via action below) */
 typedef enum {
     TR_RA_NONE = 0,

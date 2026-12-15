@@ -9,6 +9,7 @@
  * Verified here: compile (-Werror build) + FSM unit test with mock responses.
  */
 #include "tr_portal_internal.h"
+#include "portal/tr_portal_token_store.h"
 #include "tr_portal.h"
 
 #include <gio/gio.h>
@@ -554,9 +555,13 @@ static bool do_create_session(tr_portal_cap_t *cap) {
 }
 
 static bool do_select_sources(tr_portal_cap_t *cap) {
-    pthread_mutex_lock(&cap->fsm_mu);
     char session[256];
+    char tok_in[256];
+    bool use_token = false;
+    pthread_mutex_lock(&cap->fsm_mu);
     snprintf(session, sizeof(session), "%s", cap->fsm.session_handle);
+    snprintf(tok_in, sizeof(tok_in), "%s", cap->fsm.token_in);
+    use_token = cap->fsm.has_token_in && !cap->fsm.token_fallback_used && tok_in[0] != '\0';
     pthread_mutex_unlock(&cap->fsm_mu);
     char *token = make_handle_token();
     char *rpath = build_request_path(cap->conn, token);
@@ -566,6 +571,9 @@ static bool do_select_sources(tr_portal_cap_t *cap) {
     g_variant_builder_add(&opt, "{sv}", "multiple", g_variant_new_boolean(FALSE));
     g_variant_builder_add(&opt, "{sv}", "cursor_mode",
                           g_variant_new_uint32(TR_PORTAL_CURSOR_HIDDEN | TR_PORTAL_CURSOR_METADATA));
+    if (use_token) {
+        g_variant_builder_add(&opt, "{sv}", "restore_token", g_variant_new_string(tok_in));
+    }
     g_variant_builder_add(&opt, "{sv}", "handle_token", g_variant_new_string(token));
     GVariant *params = g_variant_new("(oa{sv})", session, &opt);
     g_variant_builder_clear(&opt);
@@ -625,12 +633,25 @@ static bool do_start(tr_portal_cap_t *cap) {
     ev.str_arg = tok[0] ? tok : NULL;
     tr_portal_action_t act;
     feed_event(cap, &ev, &act);
+    char newtok[256];
+    bool started;
     pthread_mutex_lock(&cap->fsm_mu);
     cap->width = cap->fsm.width;
     cap->height = cap->fsm.height;
     atomic_store(&cap->node_id_atomic, cap->fsm.node_id);
+    snprintf(newtok, sizeof(newtok), "%s", cap->fsm.restore_token);
+    started = (cap->fsm.state == TR_PF_STARTED);
     pthread_mutex_unlock(&cap->fsm_mu);
-    return cap->fsm.state == TR_PF_STARTED;
+    if (newtok[0]) {
+        char sc_old[256], rd_old[256];
+        tr_portal_token_load(sc_old, sizeof(sc_old), rd_old, sizeof(rd_old));
+        if (tr_portal_token_save(newtok, rd_old)) {
+            fprintf(stderr, "[portal] restore token persisted (0600 store, value not logged)\n");
+        } else {
+            fprintf(stderr, "[portal] WARN: restore token persist failed (continuing without reuse)\n");
+        }
+    }
+    return started;
 }
 
 static bool do_open_pipewire(tr_portal_cap_t *cap) {
@@ -761,7 +782,7 @@ done:
 void *tr_portal_capture_create_impl(const char *display_hint, int target_fps,
                                     tr_frame_cb on_frame, tr_cursor_cb on_cursor,
                                     void *userdata, const char *restore_token) {
-    (void)restore_token; /* consumed by Start options in full impl (R3: passed via ctx) */
+    /* R7: restore token drafts into FSM (offered at SelectSources). */
     if (!on_frame) return NULL;
     tr_portal_cap_t *cap = (tr_portal_cap_t *)calloc(1, sizeof(*cap));
     if (!cap) return NULL;
@@ -771,7 +792,7 @@ void *tr_portal_capture_create_impl(const char *display_hint, int target_fps,
     cap->on_cursor = on_cursor;
     cap->userdata = userdata;
     pthread_mutex_init(&cap->fsm_mu, NULL);
-    tr_portal_fsm_init(&cap->fsm);
+    tr_portal_fsm_init_with_token(&cap->fsm, restore_token);
     atomic_init(&cap->stop_req, false);
     atomic_init(&cap->settle_req, false);
     atomic_init(&cap->pw_first_frame, false);

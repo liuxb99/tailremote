@@ -4,6 +4,9 @@
 
 #include "tr_capture_internal.h"
 #include "tr_backend_select.h"
+#ifdef TAILREMOTE_HAS_PORTAL
+#include "portal/tr_portal_token_store.h"
+#endif
 #include "wlr-screencopy-unstable-v1-client-protocol.h"
 
 #include <errno.h>
@@ -410,7 +413,12 @@ tr_capture_t *tr_capture_create(const char *display_id, int target_fps,
 #endif
 #ifdef TAILREMOTE_HAS_PORTAL
     if (tr_backend_uses_portal()) {
-        cap->portal_impl = tr_portal_capture_create_impl(display_id, target_fps, on_frame, on_cursor, userdata, NULL);
+        {
+            char sc_tok[256], rd_tok[256];
+            sc_tok[0] = '\0';
+            (void)tr_portal_token_load(sc_tok, sizeof(sc_tok), rd_tok, sizeof(rd_tok));
+            cap->portal_impl = tr_portal_capture_create_impl(display_id, target_fps, on_frame, on_cursor, userdata, sc_tok[0] ? sc_tok : NULL);
+        }
         if (!cap->portal_impl) { free(cap); return NULL; }
         if (display_id && display_id[0] != '\0') snprintf(cap->display_id, sizeof(cap->display_id), "%s", display_id);
         cap->target_fps = target_fps > 0 ? target_fps : 60;
