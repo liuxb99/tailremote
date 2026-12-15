@@ -50,6 +50,14 @@ static void on_capture_frame(const tr_frame_t *frame, void *userdata) {
     if (!atomic_load(&s->connected) || atomic_load(&s->tearing_down)) return;
 
     pthread_mutex_lock(&s->media_mu);
+    {
+        uint32_t pnode = tr_capture_portal_node(s->cap);
+        if (pnode != 0 && pnode != s->portal_node_bound) {
+            tr_input_t *tin = s->input ? s->input : (s->host ? s->host->input : NULL);
+            if (tin) tr_input_bind_portal_node(tin, pnode);
+            s->portal_node_bound = pnode;
+        }
+    }
     int cur_fps = s->fps > 0 ? s->fps : 60;
     uint32_t enc_w = frame->width;
     uint32_t enc_h = frame->height;

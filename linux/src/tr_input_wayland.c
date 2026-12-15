@@ -1,4 +1,5 @@
 #include "tr_input_wayland_internal.h"
+#include "tr_backend_select.h"
 /* Linux evdev mouse button codes (<linux/input-event-codes.h>) */
 enum {
     TR_BTN_LEFT   = 0x110,
@@ -298,6 +299,30 @@ tr_input_t *tr_input_create_for_display(const char *display_id) {
         return NULL;
     }
 
+#ifdef TAILREMOTE_HAS_X11
+    if (tr_backend_uses_x11()) {
+        in->x11_impl = tr_x11input_create(display_id);
+        if (!in->x11_impl) {
+            pthread_mutex_destroy(&in->lock);
+            free(in);
+            return NULL;
+        }
+        return in;
+    }
+#endif
+
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (tr_backend_uses_portal()) {
+        in->portal_impl = tr_portal_input_create_impl(NULL);
+        if (!in->portal_impl) {
+            pthread_mutex_destroy(&in->lock);
+            free(in);
+            return NULL;
+        }
+        return in;
+    }
+#endif
+
     in->display = wl_display_connect(NULL);
     if (!in->display) {
         pthread_mutex_destroy(&in->lock);
@@ -344,6 +369,16 @@ void tr_input_set_output(tr_input_t *in, const char *display_id) {
     }
 
     pthread_mutex_lock(&in->lock);
+#ifdef TAILREMOTE_HAS_X11
+    if (in->x11_impl) {
+        tr_x11input_set_output(in->x11_impl, display_id);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
+#endif
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (in->portal_impl) { pthread_mutex_unlock(&in->lock); return; } /* portal 由使用者選源, output 名無意義 */
+#endif
     if (display_id && display_id[0]) {
         snprintf(in->target_output_name, sizeof(in->target_output_name), "%s", display_id);
     } else {
@@ -361,7 +396,25 @@ void tr_input_destroy(tr_input_t *in) {
     if (!in) {
         return;
     }
+#ifdef TAILREMOTE_HAS_X11
+    if (in->x11_impl) {
+        tr_x11input_destroy(in->x11_impl); /* 內含 release_all */
+        in->x11_impl = NULL;
+        pthread_mutex_destroy(&in->lock);
+        free(in);
+        return;
+    }
+#endif
 
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (in->portal_impl) {
+        tr_portal_input_destroy_impl(in->portal_impl); /* 內含 release */
+        in->portal_impl = NULL;
+        pthread_mutex_destroy(&in->lock);
+        free(in);
+        return;
+    }
+#endif
     tr_input_release_all(in);
 
     pthread_mutex_lock(&in->lock);
@@ -428,7 +481,23 @@ void tr_input_mouse_move(tr_input_t *in, double norm_x, double norm_y) {
     if (!in) {
         return;
     }
+#ifdef TAILREMOTE_HAS_X11
+    if (in->x11_impl) {
+        pthread_mutex_lock(&in->lock);
+        tr_x11input_mouse_move(in->x11_impl, norm_x, norm_y);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
+#endif
 
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (in->portal_impl) {
+        pthread_mutex_lock(&in->lock);
+        tr_portal_input_mouse_move(in->portal_impl, norm_x, norm_y, 0);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
+#endif
     if (!isfinite(norm_x)) norm_x = 0.0;
     if (!isfinite(norm_y)) norm_y = 0.0;
     if (norm_x < 0.0) norm_x = 0.0;
@@ -453,7 +522,23 @@ void tr_input_mouse_button(tr_input_t *in, uint32_t button_index, bool down) {
     if (!in || button_index > 4u) {
         return;
     }
+#ifdef TAILREMOTE_HAS_X11
+    if (in->x11_impl) {
+        pthread_mutex_lock(&in->lock);
+        tr_x11input_mouse_button(in->x11_impl, button_index, down);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
+#endif
 
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (in->portal_impl) {
+        pthread_mutex_lock(&in->lock);
+        tr_portal_input_mouse_button(in->portal_impl, button_index, down, 0);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
+#endif
     const uint32_t code = dom_button_to_evdev(button_index);
     if (code == 0) {
         return;
@@ -489,6 +574,22 @@ void tr_input_mouse_wheel(tr_input_t *in, double dx, double dy) {
     if (dx == 0.0 && dy == 0.0) {
         return;
     }
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (in->portal_impl) {
+        pthread_mutex_lock(&in->lock);
+        tr_portal_input_mouse_wheel(in->portal_impl, dx, dy, 0);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
+#endif
+#ifdef TAILREMOTE_HAS_X11
+    if (in->x11_impl) {
+        pthread_mutex_lock(&in->lock);
+        tr_x11input_mouse_wheel(in->x11_impl, dx, dy);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
+#endif
 
     if (dx < -10000.0) dx = -10000.0;
     if (dx >  10000.0) dx =  10000.0;
@@ -522,6 +623,20 @@ void tr_input_release_all(tr_input_t *in) {
     }
 
     pthread_mutex_lock(&in->lock);
+#ifdef TAILREMOTE_HAS_X11
+    if (in->x11_impl) {
+        tr_x11input_release_all(in->x11_impl);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
+#endif
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (in->portal_impl) {
+        tr_portal_input_release_all(in->portal_impl);
+        pthread_mutex_unlock(&in->lock);
+        return;
+    }
+#endif
     if (in->display) {
         const uint32_t ts = tr_input_now_ms();
         bool need_flush = false;
@@ -569,6 +684,12 @@ void tr_input_set_idle_inhibit(tr_input_t *in, bool active) {
     if (!in) {
         return;
     }
+#ifdef TAILREMOTE_HAS_X11
+    if (in->x11_impl) { (void)active; return; } /* X11 無 idle-inhibit 對應（原型 no-op） */
+#endif
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (in->portal_impl) { (void)active; return; } /* portal 無 idle-inhibit 對應 */
+#endif
 
     pthread_mutex_lock(&in->lock);
     if (in->display && in->idle_mgr && in->compositor) {
@@ -592,4 +713,13 @@ void tr_input_set_idle_inhibit(tr_input_t *in, bool active) {
         }
     }
     pthread_mutex_unlock(&in->lock);
+}
+
+void tr_input_bind_portal_node(tr_input_t *in, uint32_t stream_node_id) {
+    if (!in || stream_node_id == 0) return;
+#ifdef TAILREMOTE_HAS_PORTAL
+    pthread_mutex_lock(&in->lock);
+    if (in->portal_impl) tr_portal_input_set_node_id(in->portal_impl, stream_node_id);
+    pthread_mutex_unlock(&in->lock);
+#endif
 }

@@ -1,0 +1,30 @@
+tailremote (Debian 移植草案, PARTIAL — 未實機驗證) 前置條件
+============================================================
+
+1. Tailscale: Debian 官方套件庫無 tailscale,需自 Tailscale 官方 apt 源安裝
+   (pkgs.tailscale.com),或改用 --direct LAN/VPN 模式(--no-serve)。
+2. 顯示驅動(擇一,硬編必須):
+   - Intel 核顯: intel-media-va-driver(舊核顯 i965-va-driver, contrib)
+   - AMD:        mesa-va-drivers
+   - NVIDIA:     nvidia-driver (non-free + contrib),提供 libcuda.so.1 /
+                 libnvidia-encode.so.1(NVENC 直接路徑;VAAPI 橋接不採用)
+   驗證: vainfo 應列出 VAProfileH264/HEVC EncSlice 或 EncSliceLP。
+3. 權限: 使用者加入 render 群組(DRM render node /dev/dri/renderD* 存取):
+   sudo usermod -aG render $USER  (需重新登入)
+4. User service 常駐: loginctl enable-linger $USER
+   systemctl --user enable --now tailremote-host.service
+5. 合成器: 上游擷取僅支援 wlr-screencopy(wlroots 系/Hyprland)。
+   GNOME/KDE Wayland 與 X11 需等 portal/X11 後端移植(PORTAL/X11 皆未實作)。
+6. TUN/ufw: 如啟用 ufw,放行 tailscale0 介面入站(見上游 tailremote.install 邏輯),
+   且 WebRTC 需放行 udp:* 與 tcp:7443。
+
+編碼誠實性: 僅 NVENC / VA-API 硬編,無軟體 fallback。
+tailremote status 會誠實顯示 backend;encoder=none 表示無硬編可用。
+
+6. X11 後端（R2 原型，PARTIAL）: DISPLAY 偵測自動選擇（TAILREMOTE_BACKEND=x11|wayland
+   可覆寫）。X11 擷取走 XDamage+XShm（無 SHM 時 XGetImage fallback），輸入走 XTest，
+   剪貼簿走 xclip，顯示枚舉走 Xrandr。X11 幀為 SHM/XRGB8888: 可走 NVENC 直接硬編；
+   VA-API 走 CPU RGB->NV12 軟轉 + 硬編（不得宣稱全硬管線）。
+   注意 X11 無存取控制: 同一機器任何 X client 可注入輸入/讀畫面，安全模型與 Wayland 不同。
+7. 對外分發: 授權雙軌 —— 公開 fork 放置修改後原始碼、private 僅外部邊界整合。
+   AGPL-3.0-only 要求對外 .deb 分發時以公開 fork 來源路徑提供對應原始碼。

@@ -3,6 +3,10 @@
 #endif
 
 #include "tr_capture_internal.h"
+#include "tr_backend_select.h"
+#ifdef TAILREMOTE_HAS_PORTAL
+#include "portal/tr_portal_token_store.h"
+#endif
 #include "wlr-screencopy-unstable-v1-client-protocol.h"
 
 #include <errno.h>
@@ -388,6 +392,49 @@ tr_capture_t *tr_capture_create(const char *display_id, int target_fps,
     if (!cap) {
         return NULL;
     }
+#ifdef TAILREMOTE_HAS_X11
+    if (tr_backend_uses_x11()) {
+        cap->x11_impl = tr_capture_x11_create(display_id, target_fps, on_frame, on_cursor, userdata);
+        if (!cap->x11_impl) { free(cap); return NULL; }
+        if (display_id && display_id[0] != '\0') snprintf(cap->display_id, sizeof(cap->display_id), "%s", display_id);
+        cap->target_fps = target_fps > 0 ? target_fps : 60;
+        cap->on_frame = on_frame;
+        cap->on_cursor = on_cursor;
+        cap->userdata = userdata;
+        atomic_init(&cap->active, false);
+        atomic_init(&cap->is_headless, false);
+        atomic_init(&cap->stop_req, false);
+        atomic_init(&cap->settle_req, false);
+        atomic_init(&cap->show_cursor, false);
+        atomic_init(&cap->cursor_dirty, false);
+        atomic_init(&cap->dmabuf_disabled, false);
+        return cap;
+    }
+#endif
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (tr_backend_uses_portal()) {
+        {
+            char sc_tok[256], rd_tok[256];
+            sc_tok[0] = '\0';
+            (void)tr_portal_token_load(sc_tok, sizeof(sc_tok), rd_tok, sizeof(rd_tok));
+            cap->portal_impl = tr_portal_capture_create_impl(display_id, target_fps, on_frame, on_cursor, userdata, sc_tok[0] ? sc_tok : NULL);
+        }
+        if (!cap->portal_impl) { free(cap); return NULL; }
+        if (display_id && display_id[0] != '\0') snprintf(cap->display_id, sizeof(cap->display_id), "%s", display_id);
+        cap->target_fps = target_fps > 0 ? target_fps : 60;
+        cap->on_frame = on_frame;
+        cap->on_cursor = on_cursor;
+        cap->userdata = userdata;
+        atomic_init(&cap->active, false);
+        atomic_init(&cap->is_headless, false);
+        atomic_init(&cap->stop_req, false);
+        atomic_init(&cap->settle_req, false);
+        atomic_init(&cap->show_cursor, false);
+        atomic_init(&cap->cursor_dirty, false);
+        atomic_init(&cap->dmabuf_disabled, false);
+        return cap;
+    }
+#endif
     for (int i = 0; i < TR_BUF_SLOTS; i++) {
         cap->bufs[i].fd    = -1;
         cap->dmabufs[i].fd = -1;
@@ -427,6 +474,20 @@ int tr_capture_start(tr_capture_t *cap) {
     if (!cap || cap->started) {
         return -1;
     }
+#ifdef TAILREMOTE_HAS_X11
+    if (cap->x11_impl) {
+        int rc = tr_capture_x11_start(cap->x11_impl);
+        if (rc == 0) { cap->started = true; atomic_store(&cap->active, true); }
+        return rc;
+    }
+#endif
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (cap->portal_impl) {
+        int rc = tr_portal_capture_start_impl(cap->portal_impl);
+        if (rc == 0) { cap->started = true; atomic_store(&cap->active, true); }
+        return rc;
+    }
+#endif
     tr_capture_wake_dpms();
     atomic_store(&cap->stop_req, false);
     atomic_store(&cap->active, true);
@@ -443,6 +504,22 @@ void tr_capture_stop(tr_capture_t *cap) {
     if (!cap || !cap->started) {
         return;
     }
+#ifdef TAILREMOTE_HAS_X11
+    if (cap->x11_impl) {
+        tr_capture_x11_stop(cap->x11_impl);
+        cap->started = false;
+        atomic_store(&cap->active, false);
+        return;
+    }
+#endif
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (cap->portal_impl) {
+        tr_portal_capture_stop_impl(cap->portal_impl);
+        cap->started = false;
+        atomic_store(&cap->active, false);
+        return;
+    }
+#endif
     atomic_store(&cap->stop_req, true);
     atomic_store(&cap->active, false);
     wake_capture_thread(cap);
@@ -455,6 +532,12 @@ void tr_capture_set_show_cursor(tr_capture_t *cap, bool show) {
     if (!cap) {
         return;
     }
+#ifdef TAILREMOTE_HAS_X11
+    if (cap->x11_impl) { tr_capture_x11_set_show_cursor(cap->x11_impl, show); return; }
+#endif
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (cap->portal_impl) return; /* portal 幀游標模式由 cursor_mode 決定 (EMBEDDED/METADATA) */
+#endif
     bool changed = (atomic_exchange(&cap->show_cursor, show) != show);
     tr_capture_sync_cursor_hide(cap);
     if (changed) {
@@ -467,6 +550,12 @@ void tr_capture_disable_dmabuf(tr_capture_t *cap) {
     if (!cap) {
         return;
     }
+#ifdef TAILREMOTE_HAS_X11
+    if (cap->x11_impl) return; /* X11 幀本為 SHM，無 dmabuf 可停 */
+#endif
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (cap->portal_impl) return;
+#endif
     if (!atomic_exchange(&cap->dmabuf_disabled, true)) {
         atomic_store(&cap->cursor_dirty, true);
         wake_capture_thread(cap);
@@ -477,6 +566,12 @@ void tr_capture_request_settle(tr_capture_t *cap) {
     if (!cap) {
         return;
     }
+#ifdef TAILREMOTE_HAS_X11
+    if (cap->x11_impl) { tr_capture_x11_request_settle(cap->x11_impl); return; }
+#endif
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (cap->portal_impl) { tr_portal_capture_request_settle_impl(cap->portal_impl); return; }
+#endif
     atomic_store(&cap->settle_req, true);
     wake_capture_thread(cap);
 }
@@ -485,6 +580,22 @@ void tr_capture_destroy(tr_capture_t *cap) {
     if (!cap) {
         return;
     }
+#ifdef TAILREMOTE_HAS_X11
+    if (cap->x11_impl) {
+        tr_capture_x11_destroy(cap->x11_impl);
+        cap->x11_impl = NULL;
+        free(cap);
+        return;
+    }
+#endif
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (cap->portal_impl) {
+        tr_portal_capture_destroy_impl(cap->portal_impl);
+        cap->portal_impl = NULL;
+        free(cap);
+        return;
+    }
+#endif
     tr_capture_stop(cap);
     tr_capture_release_cursor_hide(cap);
     if (cap->wake_fd >= 0) {
@@ -494,4 +605,12 @@ void tr_capture_destroy(tr_capture_t *cap) {
     pthread_cond_destroy(&cap->mb_cv);
     pthread_mutex_destroy(&cap->mb_mu);
     free(cap);
+}
+
+uint32_t tr_capture_portal_node(tr_capture_t *cap) {
+    if (!cap) return 0;
+#ifdef TAILREMOTE_HAS_PORTAL
+    if (cap->portal_impl) return tr_portal_capture_node_id(cap->portal_impl);
+#endif
+    return 0;
 }

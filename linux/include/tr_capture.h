@@ -76,6 +76,8 @@ void tr_capture_set_show_cursor(tr_capture_t *cap, bool show);
 void tr_capture_disable_dmabuf(tr_capture_t *cap);
 void tr_capture_request_settle(tr_capture_t *cap);
 void tr_capture_destroy(tr_capture_t *cap);
+/* Portal backend: bound ScreenCast stream node_id, or 0 when not portal/not started (R6). */
+uint32_t tr_capture_portal_node(tr_capture_t *cap);
 
 #ifdef __cplusplus
 }
